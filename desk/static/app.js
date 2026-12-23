@@ -1,12 +1,28 @@
-// agent-desk の画面。2秒ごとにカードとまとめ役を取り直し、作り直さずに中身だけ書き換える（書きかけの返事を消さないため）。
+// agent-desk の画面。左にまとめ役と各エージェントのツリー、右に選んだものを大きく出す。
+// 2秒ごとに取り直し、要素は作り直さずに中身だけ書き換える（書きかけの返事を消さないため）。
 "use strict";
 
 const TOKEN = document.querySelector('meta[name="desk-token"]').content;
 const LABEL = { working: "作業中", asking: "質問", permission: "許可待ち", done: "終わった", idle: "待機",
                 error: "エラー", ended: "終了", unknown: "不明" };
 const ORDER = { permission: 0, asking: 0, error: 1, done: 2, working: 3, idle: 4 };
-const cards = new Map();  // "session pane" → entry { el, card }
+const SCREEN_LINES = 300;
 let offset = 0;
+
+const view = {
+  key: location.hash.slice(1) ? decodeURIComponent(location.hash.slice(1)) : "manager",  // "manager" か "session pane"
+  tab: null,
+  cards: new Map(),  // "session pane" → card
+  nodes: new Map(),  // "session pane" → ツリーの行
+  groups: new Map(),  // session → ツリーのまとまり
+  manager: { running: false, card: null, turns: [], error: "" },
+  quits: {},
+  loaded: false,
+  drafts: new Map(),  // 選んでいるもの → 書きかけの文
+  talkSig: "",
+};
+const detail = document.getElementById("detail");
+const $ = (sel) => detail.querySelector(sel);
 
 // ---- 共通 ----
 
@@ -55,29 +71,162 @@ function rich(text) {
 
 function cut(text, n) { text = text || ""; return text.length > n ? text.slice(0, n) + "…" : text; }
 
-function showError(entry, error) { entry.el.querySelector(".error").textContent = error ? String(error.message || error) : ""; }
-
-async function act(entry, path, body) {
-  showError(entry, "");
-  try { await api(path, { s: entry.card.session, p: entry.card.pane, ...body }); setTimeout(refresh, 400); return true; }
-  catch (e) { showError(entry, e); return false; }
-}
+function showError(error) { $(".error").textContent = error ? String(error.message || error) : ""; }
 
 function sendOnCmdEnter(area, send) {
   area.addEventListener("keydown", e => { if (e.key === "Enter" && e.metaKey && !e.isComposing) { e.preventDefault(); send(); } });
 }
 
-// ---- 待っている質問・許可（カードとまとめ役で共通） ----
+const isManager = () => view.key === "manager";
+const current = () => isManager() ? view.manager.card : view.cards.get(view.key) || null;
 
-function optionButton(entry, n, label, description) {
-  return el("button", { type: "button", onclick: () => act(entry, "/api/key", { key: String(n) }) },
+async function act(path, body) {
+  const card = current();
+  if (!card) return false;
+  showError("");
+  try { await api(path, { s: card.session, p: card.pane, ...body }); setTimeout(refresh, 400); return true; }
+  catch (e) { showError(e); return false; }
+}
+
+// ---- 左のツリー ----
+
+function nowLine(card) {
+  if (!card) return "";
+  if (card.state === "working") return card.doing || card.summary || "";
+  return card.title || card.summary || "";
+}
+
+function makeNode(key) {
+  const node = el("div", { className: "node", onclick: () => select(key) },
+                  el("span", { className: "dot" }), el("span", { className: "label" }), el("span", { className: "elapsed" }),
+                  el("div", { className: "line2" }));
+  node.dataset.key = key;
+  view.nodes.set(key, node);
+  return node;
+}
+
+function paintNode(node, card, label, quitting) {
+  node.className = "node " + (card ? card.state : "off") + (node.dataset.key === view.key ? " selected" : "") +
+                   (node.classList.contains("root") ? " root" : "") + (quitting ? " quitting" : "");
+  node.querySelector(".label").textContent = label;
+  node.querySelector(".elapsed").textContent = quitting ? "終了中" : card ? (ORDER[card.state] === 0 ? LABEL[card.state] + " " : "") + elapsed(card.since) : "";
+  node.querySelector(".line2").textContent = cut(nowLine(card), 80);
+}
+
+function renderTree(list) {
+  const root = document.getElementById("agents");
+  const bySession = new Map();
+  for (const card of list) {
+    if (!bySession.has(card.session)) bySession.set(card.session, []);
+    bySession.get(card.session).push(card);
+  }
+  const seenNodes = new Set(), seenGroups = new Set();
+  [...bySession.entries()].forEach(([session, cards], i) => {
+    seenGroups.add(session);
+    let group = view.groups.get(session);
+    if (!group) {
+      group = el("div", { className: "group" }, el("div", { className: "glabel" }), el("div", { className: "gbody" }));
+      view.groups.set(session, group);
+    }
+    const quitting = view.quits[session] && !view.quits[session].end;
+    group.querySelector(".glabel").textContent = cards.length > 1 ? session : "";
+    group.classList.toggle("multi", cards.length > 1);
+    const body = group.querySelector(".gbody");
+    cards.forEach((card, j) => {
+      const key = card.session + " " + card.pane;
+      seenNodes.add(key);
+      const node = view.nodes.get(key) || makeNode(key);
+      const label = cards.length > 1 ? card.agent + "（" + card.pane.replace("terminal_", "#") + "）" : session + (card.agent !== "claude" ? "（" + card.agent + "）" : "");
+      paintNode(node, card, label, quitting);
+      if (body.children[j] !== node) body.insertBefore(node, body.children[j] || null);
+    });
+    if (root.children[i] !== group) root.insertBefore(group, root.children[i] || null);
+  });
+  for (const [key, node] of view.nodes) if (!seenNodes.has(key)) { node.remove(); view.nodes.delete(key); }
+  for (const [s, g] of view.groups) if (!seenGroups.has(s)) { g.remove(); view.groups.delete(s); }
+  const m = view.manager;
+  paintNode(document.querySelector(".node.root"), m.card, "まとめ役", view.quits["desk-manager"] && !view.quits["desk-manager"].end);
+  if (!m.running) document.querySelector(".node.root .line2").textContent = "止まっている（押して起動）";
+}
+
+// ---- 右の表示 ----
+
+function tabsFor() { return isManager() ? ["talk", "screen"] : ["screen", "history"]; }
+
+function select(key, tab) {
+  if (key !== view.key) {
+    view.drafts.set(view.key, $(".reply textarea").value);
+    $(".reply textarea").value = view.drafts.get(key) || "";
+    view.key = key;
+    view.tab = null;
+    view.talkSig = "";
+    $(".ask").dataset.sig = "";
+    $(".screen pre").textContent = "";
+    $(".history").replaceChildren();
+    $(".quitbar").hidden = true;
+    showError("");
+    history.replaceState(null, "", "#" + encodeURIComponent(key));
+  }
+  setTab(tab || view.tab || tabsFor()[0]);
+  document.querySelectorAll(".node").forEach(n => n.classList.toggle("selected", n.dataset.key === key));
+  paintDetail();
+}
+
+function setTab(tab) {
+  if (!tabsFor().includes(tab)) tab = tabsFor()[0];
+  const changed = view.tab !== tab;
+  view.tab = tab;
+  detail.querySelectorAll(".tabs button").forEach(b => {
+    b.hidden = !tabsFor().includes(b.dataset.tab);
+    b.classList.toggle("on", b.dataset.tab === tab);
+  });
+  detail.querySelectorAll(".body .pane").forEach(p => { p.hidden = !p.classList.contains(tab); });
+  $(".keys").hidden = tab !== "screen";
+  if (changed && tab === "screen") loadScreen(true);
+  if (changed && tab === "history") loadHistory();
+  if (changed && tab === "talk") { view.talkSig = ""; paintTalk(); }
+}
+
+function paintDetail() {
+  const card = current(), manager = isManager();
+  const session = manager ? "desk-manager" : view.key.split(" ")[0];
+  const quit = view.quits[session];
+  detail.className = card ? card.state : "off";
+  $(".badge").textContent = card ? LABEL[card.state] || card.state : !view.loaded ? "読んでいます" : manager ? "止まっている" : "なし";
+  $(".name").textContent = manager ? "まとめ役" : view.key.replace(" terminal_1", "").replace(" terminal_", " #");
+  $(".elapsed").textContent = card ? elapsed(card.since) : "";
+  $(".title").textContent = card && !manager ? card.title : "";
+  $(".place").textContent = card && !manager ? card.place + (card.agent !== "claude" ? "（" + card.agent + "）" : "") + (card.source === "none" ? "  記録なし" : "") : "";
+  $(".now").textContent = card && card.state === "working" ? (card.doing || card.summary || "") :
+                          card && card.state === "done" && !manager ? cut(card.last || card.summary, 400) : "";
+  $(".open-diff").hidden = manager || !card;
+  $(".start").hidden = !manager || view.manager.running || !view.loaded;
+  $(".quit").hidden = !card || (quit && !quit.end);
+  $(".quick").hidden = !manager;
+  $(".reply textarea").placeholder = manager ? "まとめ役に話す（⌘Enter で送る）" : "返事（⌘Enter で送る）";
+  detail.querySelectorAll(".reply button, .quick button, .keys button").forEach(b => { b.disabled = !card; });
+  $(".quitting").textContent = !quit ? "" : quit.error ? `終えられませんでした：${quit.error}` : quit.step;
+  $(".quitting").classList.toggle("failed", !!(quit && quit.error));
+  const gone = $(".gone");
+  gone.hidden = !!card || manager || !view.loaded;
+  gone.textContent = card || manager ? "" : quit && quit.end && !quit.error ? "このセッションは終えました。" : "このセッションはもうありません。";
+  if (!card && !manager) detail.querySelectorAll(".body .pane:not(.gone)").forEach(p => { p.hidden = true; });
+  if (manager && view.manager.error) showError(view.manager.error);
+  renderAsk();
+  if (view.tab === "talk") paintTalk();
+}
+
+// ---- 待っている質問・許可 ----
+
+function optionButton(n, label, description) {
+  return el("button", { type: "button", onclick: () => act("/api/key", { key: String(n) }) },
             n + ". " + label, description ? el("small", {}, description) : null);
 }
 
-async function renderAsk(entry) {
-  const { card, el: root } = entry;
-  const box = root.querySelector(".ask");
-  const sig = card ? card.state + " " + card.since : "";
+async function renderAsk() {
+  const card = current();
+  const box = $(".ask");
+  const sig = card ? view.key + " " + card.state + " " + card.since : "";
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   box.replaceChildren();
@@ -86,11 +235,11 @@ async function renderAsk(entry) {
     const qs = card.question;
     if (qs.length === 1 && !qs[0].multiSelect) {
       box.append(el("div", { className: "q" }, qs[0].question || ""),
-                 el("div", { className: "options" }, ...(qs[0].options || []).map((o, i) => optionButton(entry, i + 1, o.label, o.description))));
+                 el("div", { className: "options" }, ...(qs[0].options || []).map((o, i) => optionButton(i + 1, o.label, o.description))));
     } else {
       for (const one of qs) box.append(el("div", { className: "q" }, one.question || ""));
-      box.append(el("div", {}, "質問が複数あるか、複数選べる質問です。「画面」を開いてキーで答えてください。"));
-      openScreen(entry, true);
+      box.append(el("div", {}, "質問が複数あるか、複数選べる質問です。画面の下のキーで答えてください。"));
+      setTab("screen");
     }
   } else if (card.state === "permission" || card.state === "asking") {
     const p = card.permission || {};
@@ -98,174 +247,135 @@ async function renderAsk(entry) {
     try {
       const { options } = await api(`/api/screen?${q(card)}`);
       if (box.dataset.sig !== sig) return;
-      if (options.length) box.append(el("div", { className: "options" }, ...options.map(o => optionButton(entry, o.n, o.label))));
-      else { box.append(el("div", {}, "選択肢を読み取れませんでした。「画面」を開いて答えてください。")); openScreen(entry, true); }
-    } catch (e) { showError(entry, e); }
+      if (options.length) box.append(el("div", { className: "options" }, ...options.map(o => optionButton(o.n, o.label))));
+      else { box.append(el("div", {}, "選択肢を読み取れませんでした。画面の下のキーで答えてください。")); setTab("screen"); }
+    } catch (e) { showError(e); }
   }
 }
 
-// ---- 画面・履歴 ----
+// ---- 画面・履歴・会話 ----
 
-async function loadScreen(entry) {
-  const box = entry.el.querySelector(".screen");
-  if (!box || box.hidden || !entry.card) return;
+async function loadScreen(jump) {
+  const card = current();
+  if (view.tab !== "screen" || !card) return;
+  const key = view.key;
   try {
-    const { screen } = await api(`/api/screen?${q(entry.card)}`);
-    const pre = box.querySelector("pre");
-    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
-    pre.textContent = screen;
-    if (atEnd) pre.scrollTop = pre.scrollHeight;
-  } catch (e) { showError(entry, e); }
-}
-
-function openScreen(entry, open) {
-  const box = entry.el.querySelector(".screen");
-  box.hidden = open === undefined ? !box.hidden : !open;
-  loadScreen(entry);
+    const { screen } = await api(`/api/screen?${q(card)}&n=${SCREEN_LINES}`);
+    if (key !== view.key) return;
+    const pre = $(".screen pre"), box = $(".screen");
+    const atEnd = jump || box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+    pre.textContent = screen.replace(/─{24,}/g, "─".repeat(24));  // 罫線は端末の幅（320桁）だけあるので縮める
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  } catch (e) { showError(e); }
 }
 
 function turnView(t, full) {
   const tools = Object.entries(t.tools).map(([k, v]) => v > 1 ? `${k}×${v}` : k).join("  ");
   const when = t.t ? new Date(t.t).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
   const answer = !t.answer ? null : full ? el("div", { className: "ai" }, rich(t.answer))
-    : el("details", {}, el("summary", {}, cut(t.answer.split("\n").find(l => l.trim()) || "", 120)), el("p", { className: "ai" }, rich(t.answer)));
+    : el("details", {}, el("summary", {}, cut(t.answer.split("\n").find(l => l.trim()) || "", 160)), el("p", { className: "ai" }, rich(t.answer)));
   return el("div", { className: "turn" }, el("div", { className: "t" }, when), el("div", { className: "you" }, full ? t.prompt : cut(t.prompt, 600)),
             tools ? el("div", { className: "tools" }, tools) : null, answer);
 }
 
-async function loadHistory(entry) {
-  const box = entry.el.querySelector(".history");
+async function loadHistory() {
+  const card = current();
+  const box = $(".history");
+  if (!card) return;
+  const key = view.key;
   box.replaceChildren(el("div", {}, "読んでいます…"));
   try {
-    const h = await api(`/api/history?${q(entry.card)}`);
-    const items = [];
+    const h = await api(`/api/history?${q(card)}`);
+    if (key !== view.key) return;
+    const items = [el("div", { className: "row" }, el("span", { className: "grow" }), el("button", { type: "button", onclick: loadHistory }, "読み直す"))];
     if (h.worklogs.length) {
       const shown = el("div", { className: "worklog", hidden: true });
       items.push(el("div", { className: "worklogs" }, "作業ログ：", ...h.worklogs.map(name => el("button", { type: "button", onclick: async () => {
-        try { const { text } = await api(`/api/worklog?${q(entry.card)}&name=${encodeURIComponent(name)}`); shown.textContent = text; shown.hidden = false; }
-        catch (e) { showError(entry, e); }
+        try { const { text } = await api(`/api/worklog?${q(card)}&name=${encodeURIComponent(name)}`); shown.textContent = text; shown.hidden = false; }
+        catch (e) { showError(e); }
       } }, name.slice(8, 18)))), shown);
     }
-    if (!h.turns.length) items.push(el("div", {}, entry.card.transcript ? "会話はまだありません" : "会話記録が見つかりません"));
+    if (!h.turns.length) items.push(el("div", {}, card.transcript ? "会話はまだありません" : "会話記録が見つかりません"));
     for (const t of h.turns) items.push(turnView(t, false));
     box.replaceChildren(...items);
-  } catch (e) { box.replaceChildren(); showError(entry, e); }
+  } catch (e) { box.replaceChildren(); showError(e); }
 }
 
-// ---- カード ----
+function paintTalk() {
+  const turns = view.manager.turns;
+  const sig = turns.length + ":" + (turns.length ? (turns[turns.length - 1].answer || "").length : 0);
+  if (sig === view.talkSig || !turns.length) return;
+  view.talkSig = sig;
+  const talk = $(".talk");
+  talk.replaceChildren(...turns.map(t => turnView(t, true)));
+  talk.scrollTop = talk.scrollHeight;
+}
 
-function makeCard(key) {
-  const node = document.getElementById("card").content.firstElementChild.cloneNode(true);
-  const entry = { el: node, card: null };
-  const area = node.querySelector("textarea");
-  const send = async () => {
-    if (!area.value.trim()) return;
-    if (await act(entry, "/api/send", { text: area.value })) area.value = "";
+// ---- 操作 ----
+
+function setupDetail() {
+  const area = $(".reply textarea");
+  const send = async (text) => {
+    if (!text.trim()) return;
+    if (await act("/api/send", { text }) && text === area.value) area.value = "";
   };
-  node.querySelector(".send").addEventListener("click", send);
-  sendOnCmdEnter(area, send);
-  node.querySelector(".esc").addEventListener("click", () => act(entry, "/api/key", { key: "esc" }));
-  node.querySelector(".toggle-screen").addEventListener("click", () => openScreen(entry));
-  node.querySelector(".open-diff").addEventListener("click", () => openDiff(entry));
-  node.querySelector(".toggle-history").addEventListener("click", () => {
-    const box = node.querySelector(".history");
-    box.hidden = !box.hidden;
-    if (!box.hidden) loadHistory(entry);
-  });
-  node.querySelectorAll(".keys button").forEach(b => b.addEventListener("click", async () => {
-    await act(entry, "/api/key", { key: b.dataset.key });
-    setTimeout(() => loadScreen(entry), 300);
+  $(".reply .send").addEventListener("click", () => send(area.value));
+  sendOnCmdEnter(area, () => send(area.value));
+  $(".reply .esc").addEventListener("click", () => act("/api/key", { key: "esc" }));
+  detail.querySelectorAll(".quick button").forEach(b => b.addEventListener("click", () => send(b.dataset.say)));
+  detail.querySelectorAll(".keys button").forEach(b => b.addEventListener("click", async () => {
+    await act("/api/key", { key: b.dataset.key });
+    setTimeout(() => loadScreen(), 300);
   }));
-  cards.set(key, entry);
-  return entry;
-}
+  detail.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
+  $(".open-diff").addEventListener("click", () => current() && openDiff(current()));
+  document.querySelector(".node.root").addEventListener("click", () => select("manager"));
 
-function update(entry, card) {
-  const before = entry.card;
-  entry.card = card;
-  const n = entry.el;
-  n.className = "card " + card.state;
-  n.querySelector(".badge").textContent = LABEL[card.state] || card.state;
-  n.querySelector(".name").textContent = card.session + (card.pane !== "terminal_1" ? " " + card.pane : "");
-  n.querySelector(".elapsed").textContent = elapsed(card.since);
-  n.querySelector(".title").textContent = card.title;
-  n.querySelector(".place").textContent = card.place + (card.agent !== "claude" ? "（" + card.agent + "）" : "") + (card.source === "none" ? "  記録なし" : "");
-  const now = card.state === "working" ? (card.doing || card.summary) : card.state === "done" ? cut(card.last || card.summary, 300) : card.summary;
-  n.querySelector(".now").textContent = now || "";
-  const prompt = n.querySelector(".prompt");
-  prompt.hidden = !card.prompt;
-  prompt.querySelector("p").textContent = card.prompt;
-  renderAsk(entry);
-  if (before && before.state !== card.state && ["asking", "permission", "done"].includes(card.state)) notify(card);
+  const start = $(".start");
+  start.addEventListener("click", async () => {
+    start.disabled = true;
+    start.textContent = "起動しています…";
+    showError("");
+    try {
+      const r = await api("/api/manager/start", {});
+      if (r.state === "trust") { showError("フォルダの信頼確認が出ています。画面の下の ↓ で「Yes」を選んで Enter を押してください。"); setTab("screen"); }
+    } catch (e) { showError(e); }
+    start.disabled = false;
+    start.textContent = "まとめ役を起動";
+    refresh();
+  });
+
+  const bar = $(".quitbar");
+  $(".quit").addEventListener("click", () => {
+    const card = current();
+    if (!card) return;
+    const manager = isManager();
+    bar.querySelector(".text").textContent = manager
+      ? "まとめ役を終えます。/exit で閉じて、zellij のセッションを消します。"
+      : `${card.session} を終えます。「作業ログを書かせてから」は、${card.place}/.zellij-send/worklog-日付.md に作業ログを書かせ、書き終えたら /exit で閉じて zellij のセッションを消します（zellij-send の Q と同じ）。「すぐ終える」はログを書かせずに閉じます。`;
+    bar.querySelector(".log").hidden = manager;
+    bar.dataset.key = view.key;
+    bar.hidden = false;
+  });
+  bar.querySelector(".cancel").addEventListener("click", () => { bar.hidden = true; });
+  const quit = async (log) => {
+    const card = current();
+    if (!card || bar.dataset.key !== view.key) { bar.hidden = true; return; }
+    showError("");
+    try {
+      const r = await api("/api/quit", { s: card.session, log });
+      bar.hidden = true;
+      if (log && !r.log && r.skip) showError(`作業ログは書かせずに閉じます（${r.skip}）`);
+      refresh();
+    } catch (e) { showError(e); }
+  };
+  bar.querySelector(".log").addEventListener("click", () => quit(true));
+  bar.querySelector(".now-quit").addEventListener("click", () => quit(false));
 }
 
 function notify(card) {
   if (!("Notification" in window) || Notification.permission !== "granted" || !document.hidden) return;
   new Notification(`${card.session}：${LABEL[card.state]}`, { body: card.title || card.summary || "", tag: card.session + card.pane });
-}
-
-// ---- まとめ役 ----
-
-const manager = { el: document.getElementById("manager"), card: null, sig: "" };
-
-function setupManager() {
-  const root = manager.el, area = root.querySelector("textarea");
-  const say = async (text) => {
-    if (!text.trim() || !manager.card) return false;
-    if (await act(manager, "/api/send", { text })) { area.value = ""; return true; }
-    return false;
-  };
-  root.querySelector(".send").addEventListener("click", () => say(area.value));
-  sendOnCmdEnter(area, () => say(area.value));
-  root.querySelector(".esc").addEventListener("click", () => manager.card && act(manager, "/api/key", { key: "esc" }));
-  root.querySelector(".toggle-screen").addEventListener("click", () => openScreen(manager));
-  root.querySelectorAll(".quick button").forEach(b => b.addEventListener("click", () => say(b.dataset.say)));
-  root.querySelectorAll(".keys button").forEach(b => b.addEventListener("click", async () => {
-    if (!manager.card) return;
-    await act(manager, "/api/key", { key: b.dataset.key });
-    setTimeout(() => loadScreen(manager), 300);
-  }));
-  const start = root.querySelector(".start");
-  start.addEventListener("click", async () => {
-    start.disabled = true;
-    start.textContent = "起動しています…";
-    showError(manager, "");
-    try {
-      const r = await api("/api/manager/start", {});
-      if (r.state === "trust") showError(manager, "フォルダの信頼確認が出ています。「画面」を開いて答えてください（Enter の前に ↓ で「Yes」を選ぶ）。");
-    } catch (e) { showError(manager, e); }
-    start.disabled = false;
-    start.textContent = "まとめ役を起動";
-    refreshManager();
-  });
-}
-
-async function refreshManager() {
-  const root = manager.el;
-  try {
-    const m = await api("/api/manager");
-    manager.card = m.card || null;
-    root.querySelector(".start").hidden = m.running;
-    root.querySelectorAll(".send, .esc, .quick button, .toggle-screen").forEach(b => { b.disabled = !manager.card; });
-    const badge = root.querySelector(".badge");
-    badge.textContent = manager.card ? LABEL[manager.card.state] || manager.card.state : "止まっている";
-    root.className = manager.card ? manager.card.state : "";
-    root.querySelector(".now").textContent = manager.card && manager.card.state === "working" ? (manager.card.doing || manager.card.summary || "") : "";
-    const errorBox = root.querySelector(".error");
-    if (m.error) { showError(manager, m.error); manager.lastError = m.error; }
-    else if (manager.lastError && errorBox.textContent === manager.lastError) { showError(manager, ""); manager.lastError = ""; }
-    const sig = m.turns.length + ":" + (m.turns.length ? (m.turns[m.turns.length - 1].answer || "").length : 0);
-    if (sig !== manager.sig) {
-      manager.sig = sig;
-      const talk = root.querySelector(".talk");
-      if (m.turns.length) {
-        talk.replaceChildren(...m.turns.map(t => turnView(t, true)));
-        talk.scrollTop = talk.scrollHeight;
-      }
-    }
-    renderAsk(manager);
-    loadScreen(manager);
-  } catch (e) { showError(manager, e); }
 }
 
 // ---- 変更の確認 ----
@@ -334,7 +444,8 @@ async function loadDiff() {
   } catch (e) { files.replaceChildren(); diffBox.querySelector(".error").textContent = e.message; }
 }
 
-function openDiff(entry) {
+function openDiff(card) {
+  const entry = { card };
   diffState.entry = entry;
   diffState.notes = [];
   composeNotes();
@@ -388,13 +499,12 @@ function setupNew() {
       const r = await api("/api/new", { cwd: form.cwd.value, name: form.name.value.trim(), agent: form.agent.value,
                                         remote: form.remote.checked, message: form.message.value });
       const said = { ready: r.sent ? "起動して、最初の文を送りました" : "起動しました",
-                     trust: "起動しました。フォルダの信頼確認が出ているので、カードの「画面」から答えてください",
-                     timeout: "起動しましたが、入力を待つ画面になったか確かめられませんでした。カードの「画面」を見てください" }[r.state];
+                     trust: "起動しました。フォルダの信頼確認が出ているので、右の画面のキー（↓ と Enter）で答えてください",
+                     timeout: "起動しましたが、入力を待つ画面になったか確かめられませんでした。右の画面を見てください" }[r.state];
       result.textContent = `${r.session}：${said}`;
       form.message.value = form.name.value = "";
       await refresh();
-      const entry = cards.get(r.session + " " + r.pane);
-      if (entry && r.state !== "ready") openScreen(entry, true);
+      select(r.session + " " + r.pane, r.state === "ready" ? null : "screen");
       if (r.state === "ready") setTimeout(() => newBox.close(), 1200);
     } catch (e) { result.textContent = e.message; }
     button.disabled = false;
@@ -405,28 +515,28 @@ function setupNew() {
 
 async function refresh() {
   try {
-    const data = await api("/api/sessions");
+    const [data, m] = await Promise.all([api("/api/sessions"), api("/api/manager")]);
     offset = Date.now() / 1000 - data.now;
-    const list = data.cards.slice().sort((a, b) => (ORDER[a.state] ?? 5) - (ORDER[b.state] ?? 5) || a.session.localeCompare(b.session));
-    const main = document.getElementById("cards");
-    const seen = new Set();
-    list.forEach((card, i) => {
-      const key = card.session + " " + card.pane;
-      seen.add(key);
-      const entry = cards.get(key) || makeCard(key);
-      update(entry, card);
-      if (main.children[i] !== entry.el) main.insertBefore(entry.el, main.children[i] || null);
-    });
-    for (const [key, entry] of cards) if (!seen.has(key)) { entry.el.remove(); cards.delete(key); }
+    view.quits = data.quits || {};
+    view.loaded = true;
+    view.manager = { running: m.running, card: m.card || null, turns: m.turns || [], error: m.error || "" };
+    const list = data.cards.slice().sort((a, b) => (ORDER[a.state] ?? 5) - (ORDER[b.state] ?? 5) || a.session.localeCompare(b.session) || a.pane.localeCompare(b.pane));
+    const before = view.cards;
+    view.cards = new Map(list.map(c => [c.session + " " + c.pane, c]));
+    for (const [key, card] of view.cards) {
+      const old = before.get(key);
+      if (old && old.state !== card.state && ["asking", "permission", "done"].includes(card.state)) notify(card);
+    }
+    renderTree(list);
+    paintDetail();
+    loadScreen();
     const waiting = list.filter(c => ORDER[c.state] === 0).length;
     document.title = (waiting ? `(${waiting}) ` : "") + "agent-desk";
     document.getElementById("counts").textContent = `${list.length} 件` + (waiting ? `・返事待ち ${waiting}` : "");
     document.getElementById("status").textContent = "";
-    for (const entry of cards.values()) loadScreen(entry);
   } catch (e) {
     document.getElementById("status").textContent = "サーバーにつながりません：" + e.message;
   }
-  refreshManager();
 }
 
 const notifyButton = document.getElementById("notify");
@@ -434,8 +544,11 @@ if ("Notification" in window && Notification.permission === "default") {
   notifyButton.hidden = false;
   notifyButton.addEventListener("click", () => Notification.requestPermission().then(() => { notifyButton.hidden = true; }));
 }
-setupManager();
+// アドレスの # 以降だけを変えたとき（ブックマークや戻る）も、選んでいるものを合わせる
+window.addEventListener("hashchange", () => select(location.hash.slice(1) ? decodeURIComponent(location.hash.slice(1)) : "manager"));
+setupDetail();
 setupDiff();
 setupNew();
+select(view.key);
 refresh();
 setInterval(refresh, 2000);

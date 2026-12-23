@@ -9,84 +9,82 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%221%22 y=%221%22 width=%226%22 height=%226%22 rx=%221%22 fill=%22%232f6fdf%22/%3E%3Crect x=%229%22 y=%221%22 width=%226%22 height=%226%22 rx=%221%22 fill=%22%23d9480f%22/%3E%3Crect x=%221%22 y=%229%22 width=%226%22 height=%226%22 rx=%221%22 fill=%22%232b8a3e%22/%3E%3Crect x=%229%22 y=%229%22 width=%226%22 height=%226%22 rx=%221%22 fill=%22%23868e96%22/%3E%3C/svg%3E">
 </head>
 <body>
-<header>
-  <h1>agent-desk</h1>
-  <span id="counts"></span>
-  <span class="grow"></span>
-  <span id="status"></span>
-  <button id="notify" type="button" hidden>通知を受け取る</button>
-  <button id="open-new" type="button">＋ 新しい作業</button>
-</header>
-<div class="layout">
-  <main id="cards"></main>
-  <aside id="manager">
-    <div class="head">
-      <b>まとめ役</b>
-      <span class="badge"></span>
+<div class="app">
+  <nav id="side">
+    <div class="side-head">
+      <h1>agent-desk</h1>
+      <span id="counts"></span>
       <span class="grow"></span>
-      <button class="start" type="button" hidden>まとめ役を起動</button>
+      <button id="notify" type="button" hidden title="画面を見ていないときに、質問・許可待ち・終わったを知らせる">通知</button>
     </div>
-    <div class="talk"><p class="empty">まとめ役に、全体の状況や今日の作業のまとめを頼めます。各セッションへの伝言も頼めます（送る前に確認します）。</p></div>
+    <div id="tree">
+      <div class="node root" data-key="manager">
+        <span class="dot"></span><span class="label">まとめ役</span><span class="elapsed"></span>
+        <div class="line2"></div>
+      </div>
+      <div class="children" id="agents"></div>
+    </div>
+    <div class="side-foot">
+      <button id="open-new" type="button">＋ 新しい作業</button>
+      <span id="status"></span>
+    </div>
+  </nav>
+
+  <section id="detail">
+    <div class="dhead">
+      <span class="badge"></span>
+      <b class="name"></b>
+      <span class="elapsed"></span>
+      <span class="grow"></span>
+      <div class="tabs">
+        <button type="button" data-tab="talk">会話</button>
+        <button type="button" data-tab="screen">画面</button>
+        <button type="button" data-tab="history">履歴</button>
+      </div>
+      <button type="button" class="open-diff">変更</button>
+      <button type="button" class="start" hidden>まとめ役を起動</button>
+      <button type="button" class="quit">終える</button>
+    </div>
+    <div class="sub"><span class="title"></span><span class="place"></span></div>
+    <div class="quitbar" hidden>
+      <div class="text"></div>
+      <div class="row">
+        <button type="button" class="log">作業ログを書かせてから終える</button>
+        <button type="button" class="now-quit">すぐ終える</button>
+        <button type="button" class="cancel">やめる</button>
+      </div>
+    </div>
+    <div class="quitting"></div>
+    <div class="body">
+      <div class="pane talk"><p class="empty">まとめ役に、全体の状況や今日の作業のまとめを頼めます。各セッションへの伝言も頼めます（送る前に確認します）。</p></div>
+      <div class="pane screen"><pre></pre></div>
+      <div class="pane history"></div>
+      <div class="pane gone"></div>
+    </div>
     <div class="now"></div>
     <div class="ask"></div>
+    <div class="keys">
+      <button type="button" data-key="up">↑</button><button type="button" data-key="down">↓</button>
+      <button type="button" data-key="enter">Enter</button><button type="button" data-key="esc">Esc</button>
+      <button type="button" data-key="tab">Tab</button><button type="button" data-key="space">Space</button>
+      <button type="button" data-key="1">1</button><button type="button" data-key="2">2</button>
+      <button type="button" data-key="3">3</button><button type="button" data-key="4">4</button>
+    </div>
     <div class="quick">
       <button type="button" data-say="全体の状況を教えて。返事を待っているものから順に。">全体の状況</button>
       <button type="button" data-say="今日なにをしたか、./desk today を使ってセッションごとにまとめて。">今日のまとめ</button>
       <button type="button" data-say="返事を待っているセッションと、それぞれ何を聞かれているかをまとめて。">返事待ち</button>
     </div>
-    <textarea rows="3" placeholder="まとめ役に話す（⌘Enter で送る）"></textarea>
-    <div class="row">
-      <button class="send" type="button">送る</button>
-      <button class="esc" type="button" title="まとめ役がしていることを止める（Esc）">中断</button>
-      <span class="grow"></span>
-      <button class="toggle-screen" type="button">画面</button>
-    </div>
-    <div class="screen" hidden>
-      <pre></pre>
-      <div class="keys">
-        <button data-key="up">↑</button><button data-key="down">↓</button><button data-key="enter">Enter</button>
-        <button data-key="esc">Esc</button><button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button>
-      </div>
-    </div>
-    <div class="error"></div>
-  </aside>
-</div>
-
-<template id="card">
-  <article class="card">
-    <div class="head">
-      <span class="badge"></span>
-      <span class="name"></span>
-      <span class="elapsed"></span>
-    </div>
-    <div class="title"></div>
-    <div class="place"></div>
-    <div class="now"></div>
-    <div class="ask"></div>
-    <details class="prompt"><summary>最後に頼んだこと</summary><p></p></details>
     <div class="reply">
-      <textarea rows="2" placeholder="返事（⌘Enter で送る）"></textarea>
+      <textarea rows="3"></textarea>
       <div class="row">
         <button class="send" type="button">送る</button>
         <button class="esc" type="button" title="今していることを止める（Esc）">中断</button>
-        <span class="grow"></span>
-        <button class="open-diff" type="button">変更</button>
-        <button class="toggle-screen" type="button">画面</button>
-        <button class="toggle-history" type="button">履歴</button>
-      </div>
-      <div class="error"></div>
-    </div>
-    <div class="screen" hidden>
-      <pre></pre>
-      <div class="keys">
-        <button data-key="up">↑</button><button data-key="down">↓</button><button data-key="enter">Enter</button>
-        <button data-key="esc">Esc</button><button data-key="tab">Tab</button><button data-key="space">Space</button>
-        <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button><button data-key="4">4</button>
       </div>
     </div>
-    <div class="history" hidden></div>
-  </article>
-</template>
+    <div class="error"></div>
+  </section>
+</div>
 
 <dialog id="diff">
   <div class="dhead">

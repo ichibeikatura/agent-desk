@@ -20,12 +20,31 @@ MANAGER_HOME = os.path.join(os.path.dirname(HERE), "manager")
 HOME = os.path.expanduser("~")
 SEARCH = [os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
 ENTER_DELAY = 0.3  # 貼り付けのあと Enter まで待つ（zellij-send の実測。早いと Claude Code が Enter を捨てる）
+IDLE_STOP = 600  # 画面からの問い合わせがこれだけ（秒）途絶えたら、サーバーは自分で止まる
+QUIT_LOG_WAIT = 180  # 終える前に書かせた作業ログを待つ上限（zellij-send-quit-log-timeout と同じ）
+EXIT_WAIT = 10  # /exit のあとエージェントが落ちるのを待つ上限（zellij-send-quit-timeout と同じ）
+LOG_FILE = ".zellij-send/worklog-%Y-%m-%d.md"  # zellij-send-progress-log-file と同じ
+RULE_FILE = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "agy": "GEMINI.md"}  # zellij-send-agents の :progress-file
+LOG_REQUEST = "ここまでの作業ログ（やったこと・途中の判断・未解決の点）を "
 KEYS = {"enter": [13], "esc": [27], "tab": [9], "space": [32], "up": [27, 91, 65], "down": [27, 91, 66],
         **{str(n): [48 + n] for n in range(1, 10)}}
 
 
 class Problem(Exception):
     pass
+
+
+def log_request(agent, day=None):
+    """終える前にエージェントに送る作業ログの依頼（zellij-send の Q と同じ文）。"""
+    return ("%s%s に書いて。ファイルが無ければ作り、あれば末尾に足す。%s には書かないで。"
+            % (LOG_REQUEST, time.strftime(LOG_FILE, day or time.localtime()), RULE_FILE.get(agent, "AGENTS.md")))
+
+
+def mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
 
 
 def find_command(name):
@@ -55,6 +74,8 @@ class Desk:
         self.lock = threading.Lock()  # 打ち込みを1つずつにする
         self.reading = threading.Lock()  # 記録の読み込みを1つずつにする
         self.titles = {}  # 会話記録 → (更新時刻, 題名)
+        self.quits = {}  # セッション → 終える途中の様子 {step, error, end}
+        self.quit_lock = threading.Lock()
 
     # ---- zellij ----
 
@@ -85,7 +106,7 @@ class Desk:
         if session not in self.sessions() or pane not in [p["pane"] for p in self.panes(session)]:
             raise Problem("そのセッションかペインはもうありません")
 
-    def screen(self, session, pane):
+    def screen(self, session, pane, keep=60):
         self.check(session, pane)
         text = zellij("--session", session, "action", "dump-screen", "--pane-id", pane)
         lines = []
@@ -95,7 +116,7 @@ class Desk:
                 lines.append(line)
         while lines and not lines[-1]:
             lines.pop()
-        return "\n".join(lines[-60:])
+        return "\n".join(lines[-keep:])
 
     def send(self, session, pane, text, guard=False):
         """本文を打ち込む。guard なら、質問や許可を待っているペインには送らない（まとめ役から送るとき）。"""
@@ -115,6 +136,97 @@ class Desk:
         self.check(session, pane)
         with self.lock:
             zellij("--session", session, "action", "write", "--pane-id", pane, "--", *map(str, KEYS[name]))
+
+    # ---- 終える ----
+
+    def quit(self, session, log=True):
+        """セッションを終え始める（続きは裏で）。log なら作業ログを書かせてから /exit で閉じる。
+        zellij-send の Q（zellij-send-quit）と同じ手順：作業中・質問・許可待ちならログを頼まず断る。"""
+        with self.quit_lock:
+            if session in self.quits and not self.quits[session].get("end"):
+                raise Problem("%s はもう終えようとしています" % session)
+            if session not in self.sessions():
+                raise Problem("%s というセッションはもうありません" % session)
+            cards = [c for c in self.cards(include_manager=True) if c["session"] == session]
+            plan, skip = None, ""
+            if log:
+                if session == MANAGER or not cards:
+                    skip = "エージェントが動いていないので" if not cards else "まとめ役なので"
+                elif len(cards) > 1:
+                    raise Problem("エージェントが2つ以上あるセッションです。「すぐ終える」で閉じてください")
+                elif cards[0]["state"] in ("working", "asking", "permission"):
+                    raise Problem("%s は%sです。終わるのを待つか、「すぐ終える」で閉じてください"
+                                  % (session, {"working": "作業中", "asking": "質問の返事待ち", "permission": "許可待ち"}[cards[0]["state"]]))
+                else:
+                    skip = self.log_skip(cards[0])
+                    plan = None if skip else cards[0]
+            self.quits[session] = {"step": "終えています", "error": "", "end": 0, "t": time.time()}
+        threading.Thread(target=self.quit_run, args=(session, plan, cards), daemon=True).start()
+        return {"log": bool(plan), "skip": skip}
+
+    def log_skip(self, card):
+        """作業ログを書かせない理由。書かせるなら空。"""
+        if not card["cwd"]:
+            return "作業フォルダが分からないので"
+        prompt = card["prompt"]
+        if not prompt and card["transcript"]:
+            turns = store.history(card["transcript"], limit=1)["turns"]
+            if not turns:
+                return "まだ何も頼んでいないので"
+            prompt = turns[0]["prompt"]
+        if prompt.startswith(LOG_REQUEST):
+            return "作業ログを書かせたあと何も頼んでいないので"
+        return ""
+
+    def quit_run(self, session, plan, cards):
+        state = self.quits[session]
+        try:
+            if plan:
+                path = os.path.join(plan["cwd"], time.strftime(LOG_FILE))
+                before, end = mtime(path), time.time() + QUIT_LOG_WAIT
+                state["step"] = "作業ログを書かせています"
+                self.send(session, plan["pane"], log_request(plan["agent"]))
+                while True:
+                    time.sleep(2)
+                    now = self.find(session, plan["pane"])["state"]
+                    if now in ("asking", "permission"):
+                        raise Problem("作業ログの途中で質問か許可待ちになったので、閉じずに残しました")
+                    if mtime(path) != before and now != "working":
+                        break
+                    if time.time() > end:
+                        raise Problem("%d 秒待っても作業ログが書き終わらないので、閉じずに残しました" % QUIT_LOG_WAIT)
+            # 手の空いているエージェントにだけ /exit を送る（質問の画面に打ち込むと、選択の確定になる）
+            calm = [c for c in cards if c["state"] in ("done", "idle", "unknown", "ended", "error")]
+            if calm and len(calm) == len(cards):
+                state["step"] = "/exit を送りました"
+                for c in calm:
+                    self.send(session, c["pane"], "/exit")
+                end = time.time() + EXIT_WAIT
+                while time.time() < end and self.alive(session, [c["pane"] for c in calm]):
+                    time.sleep(1)
+            state["step"] = "zellij のセッションを消しています"
+            zellij("delete-session", "--force", session, timeout=10)
+            state["step"] = "終えました"
+        except (Problem, OSError, ValueError, subprocess.TimeoutExpired) as e:
+            state["error"] = str(e)
+        state["end"] = time.time()
+
+    def alive(self, session, panes):
+        try:
+            for p in json.loads(zellij("--session", session, "action", "list-panes", "--all", "--json")):
+                if "terminal_%d" % p.get("id", -1) in panes and not p.get("is_plugin") and not p.get("exited"):
+                    return True
+        except (Problem, ValueError, subprocess.TimeoutExpired):
+            return False  # セッションごと消えた
+        return False
+
+    def quit_report(self):
+        now = time.time()
+        return {s: {k: v for k, v in q.items() if k != "t"} for s, q in self.quits.items()
+                if not q["end"] or now - q["end"] < 120}
+
+    def busy(self):
+        return any(not q["end"] for q in self.quits.values())
 
     # ---- 新しいセッション ----
 
@@ -243,6 +355,7 @@ def short(path):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     desk, token, port = None, "", 0
+    seen = time.time()  # 画面から最後に問い合わせがあった時刻
     server_version = "agent-desk"
 
     def log_message(self, *args):
@@ -262,6 +375,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if host not in ("127.0.0.1:%d" % self.port, "localhost:%d" % self.port):
             return False  # 別の名前で来たもの（DNS rebinding など）は断る
         if self.path.startswith("/api/"):
+            Handler.seen = time.time()
             return secrets.compare_digest(self.headers.get("X-Desk-Token") or "", self.token)
         return True
 
@@ -283,9 +397,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 cards = self.desk.cards()
                 for c in cards:
                     c["place"] = short(c["cwd"])
-                return self.reply(200, {"cards": cards, "now": time.time()})
+                return self.reply(200, {"cards": cards, "quits": self.desk.quit_report(), "now": time.time()})
             if url.path == "/api/screen":
-                screen = self.desk.screen(q["s"], q["p"])
+                screen = self.desk.screen(q["s"], q["p"], min(int(q.get("n") or 60), 400))
                 return self.reply(200, {"screen": screen, "options": store.screen_options(screen)})
             if url.path == "/api/history":
                 card = self.desk.find(q["s"], q["p"])
@@ -321,6 +435,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif self.path == "/api/new":
                 return self.reply(200, self.desk.new_session(given["cwd"], given.get("name", ""), given.get("agent", "claude"),
                                                              given.get("message", ""), bool(given.get("remote", True))))
+            elif self.path == "/api/quit":
+                return self.reply(200, self.desk.quit(given["s"], bool(given.get("log", True))))
             elif self.path == "/api/manager/start":
                 return self.reply(200, self.desk.start_manager())
             else:
@@ -333,11 +449,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=int(os.environ.get("AGENT_DESK_PORT", "8787")))
+    parser.add_argument("--idle", type=int, default=IDLE_STOP, help="画面が閉じてから止まるまでの秒（0 なら止まらない）")
     args = parser.parse_args()
     Handler.desk, Handler.token, Handler.port = Desk(), secrets.token_urlsafe(24), args.port
     server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print("agent-desk: http://localhost:%d/" % args.port, flush=True)
-    server.serve_forever()
+    if args.idle > 0:
+        threading.Thread(target=stop_when_idle, args=(server, args.idle), daemon=True).start()
+    try:
+        server.serve_forever()
+    finally:
+        pid = os.path.expanduser("~/.local/state/agent-desk/server.pid")
+        try:
+            with open(pid) as f:
+                if f.read().strip() == str(os.getpid()):
+                    os.remove(pid)
+        except OSError:
+            pass
+
+
+def stop_when_idle(server, idle):
+    """画面を閉じて idle 秒たったら止まる（次は `desk` で起動し直す。hook の記録はサーバーと関係なく続く）。"""
+    while True:
+        time.sleep(min(30, idle))
+        if time.time() - Handler.seen > idle and not Handler.desk.busy():
+            print("画面からの問い合わせが %d 秒ないので止めます（%s）" % (idle, time.strftime("%Y-%m-%d %H:%M")), flush=True)
+            server.shutdown()
+            return
 
 
 if __name__ == "__main__":

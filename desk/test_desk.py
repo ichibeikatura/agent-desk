@@ -2,7 +2,7 @@ import http.client, json, os, sys, tempfile, threading, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import datetime, subprocess
+import datetime, subprocess, time
 import diff, hook, launch, server, store
 
 ENV = {"ZELLIJ_SESSION_NAME": "work00", "ZELLIJ_PANE_ID": "1"}
@@ -106,6 +106,7 @@ class ServerTest(unittest.TestCase):
     def setUp(self):
         desk = mock.Mock(spec=server.Desk)
         desk.cards.return_value = []
+        desk.quit_report.return_value = {}
         server.Handler.desk, server.Handler.token = desk, "secret"
         self.httpd = server.http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         server.Handler.port = self.port = self.httpd.server_address[1]
@@ -239,6 +240,47 @@ class DayTest(unittest.TestCase):
         report = store.day_report([{"t": t, "transcript": f.name, "session": "w00", "cwd": ""}], day)
         self.assertEqual([(r["session"], [x["prompt"] for x in r["turns"]]) for r in report], [("w00", ["今日"])])
         self.assertEqual(store.day_report([], day, [{"transcript": f.name, "session": "now00", "cwd": ""}])[0]["session"], "now00")
+
+
+class QuitTest(unittest.TestCase):
+    def card(self, **kw):
+        return {"session": "w00", "pane": "terminal_1", "agent": "claude", "state": "done", "cwd": "/tmp/w",
+                "prompt": "直して", "transcript": "", **kw}
+
+    def test_log_request(self):
+        text = server.log_request("codex", time.strptime("2026-12-23", "%Y-%m-%d"))
+        self.assertTrue(text.startswith(server.LOG_REQUEST))
+        self.assertIn(".zellij-send/worklog-2026-12-23.md", text)
+        self.assertIn("AGENTS.md には書かないで", text)
+
+    def test_log_skip(self):
+        desk = server.Desk()
+        self.assertEqual(desk.log_skip(self.card()), "")
+        self.assertIn("作業ログを書かせたあと", desk.log_skip(self.card(prompt=server.log_request("claude"))))
+        self.assertIn("作業フォルダ", desk.log_skip(self.card(cwd="")))
+
+    def test_refuses_busy(self):
+        desk = server.Desk()
+        for state in ("working", "asking", "permission"):
+            with mock.patch.object(desk, "sessions", return_value=["w00"]), \
+                    mock.patch.object(desk, "cards", return_value=[self.card(state=state)]):
+                with self.assertRaises(server.Problem):
+                    desk.quit("w00", log=True)
+        self.assertEqual(desk.quits, {})
+
+    def test_quit_now(self):
+        desk = server.Desk()
+        with mock.patch.object(desk, "sessions", return_value=["w00"]), \
+                mock.patch.object(desk, "cards", return_value=[self.card(state="working")]), \
+                mock.patch.object(desk, "send") as send, mock.patch.object(server, "zellij") as z:
+            self.assertEqual(desk.quit("w00", log=False), {"log": False, "skip": ""})
+            for _ in range(50):
+                if desk.quits["w00"]["end"]:
+                    break
+                time.sleep(0.05)
+        send.assert_not_called()  # 作業中のエージェントには /exit を打ち込まない
+        z.assert_called_with("delete-session", "--force", "w00", timeout=10)
+        self.assertEqual(desk.quits["w00"]["step"], "終えました")
 
 
 if __name__ == "__main__":

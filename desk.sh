@@ -1,11 +1,14 @@
 #!/bin/bash
-# agent-desk を動かす。
-#   ./desk.sh start     サーバーを裏で起動する（もう動いていれば何もしない）
-#   ./desk.sh stop      止める
-#   ./desk.sh status    動いているか
-#   ./desk.sh open      ブラウザで開く
-#   ./desk.sh hooks     Claude Code の hook に記録を足す（~/.claude/settings.json。元の内容は .bak に残す）
-#   ./desk.sh unhooks   足した hook を外す
+# agent-desk を動かす。~/.bin/desk（./desk.sh install で置く）からも同じように使える。
+#   desk                サーバーが止まっていれば起動して、ブラウザで開く
+#   desk start          サーバーを裏で起動する（もう動いていれば何もしない）
+#   desk stop           止める（止めなくても、画面を閉じて10分たてば自分で止まる）
+#   desk status         動いているか
+#   desk open           ブラウザで開く
+#   desk hooks          Claude Code の hook に記録を足す（~/.claude/settings.json。元の内容は .bak に残す）
+#   desk unhooks        足した hook を外す
+#   desk install        ~/.bin/desk を置く
+#   desk list|history|screen|today|worklog|send …   まとめ役と同じ道具（desk/cli.py）
 # サーバーはターミナル（か Emacs）から起動する。launchd から起動すると ~/Documents を読めず、作業ログが出ない。
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -17,13 +20,27 @@ mkdir -p "$STATE"
 
 running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
 
-case "${1:-}" in
+start() {
+  if running; then echo "動いています: http://localhost:$PORT/"; return 0; fi
+  nohup python3 "$HERE/desk/server.py" --port "$PORT" >>"$STATE/server.log" 2>&1 </dev/null &
+  echo $! >"$PID"
+  sleep 1
+  if running; then echo "起動しました: http://localhost:$PORT/"; else echo "起動できませんでした（$STATE/server.log）"; exit 1; fi
+}
+
+case "${1:-up}" in
+  up)
+    start
+    open "http://localhost:$PORT/" ;;
   start)
-    if running; then echo "動いています: http://localhost:$PORT/"; exit 0; fi
-    nohup python3 "$HERE/desk/server.py" --port "$PORT" >>"$STATE/server.log" 2>&1 </dev/null &
-    echo $! >"$PID"
-    sleep 1
-    if running; then echo "起動しました: http://localhost:$PORT/"; else echo "起動できませんでした（$STATE/server.log）"; exit 1; fi ;;
+    start ;;
+  install)
+    mkdir -p "$HOME/.bin"
+    printf '#!/bin/bash\n# agent-desk のコマンド。中身は %s（desk.sh install で置いたもの）\nexec "%s" "$@"\n' "$HERE/desk.sh" "$HERE/desk.sh" >"$HOME/.bin/desk"
+    chmod +x "$HOME/.bin/desk"
+    echo "置きました: ~/.bin/desk" ;;
+  list|history|screen|today|worklog|send)
+    exec python3 "$HERE/desk/cli.py" "$@" ;;
   stop)
     if running; then kill "$(cat "$PID")"; rm -f "$PID"; echo "止めました"; else echo "動いていません"; fi ;;
   status)
@@ -71,5 +88,5 @@ else:
 PY
     [ "$1" = hooks ] && echo "記録が始まります（動いている Claude Code も、設定を読み直した数秒後から記録される）"
     ;;
-  *) sed -n '2,9p' "$0"; exit 1 ;;
+  *) sed -n '2,12p' "$0"; exit 1 ;;
 esac
