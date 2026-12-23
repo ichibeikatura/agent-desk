@@ -234,7 +234,7 @@ function paintDetail() {
   $(".quit").hidden = !card || (quit && !quit.end);
   $(".quick").hidden = !manager;
   $(".reply textarea").placeholder = manager ? "ここに話すと、全体を見て答えます（⌘Enter で送る）" : "返事（⌘Enter で送る）";
-  detail.querySelectorAll(".reply button, .quick button, .keys button").forEach(b => { b.disabled = !card; });
+  detail.querySelectorAll(".reply button, .quick button").forEach(b => { b.disabled = !card; });
   $(".quitting").textContent = !quit ? "" : quit.error ? `終えられませんでした：${quit.error}` : quit.step;
   $(".quitting").classList.toggle("failed", !!(quit && quit.error));
   const gone = $(".gone");
@@ -598,10 +598,20 @@ function setupDetail() {
   sendOnCmdEnter(area, () => send(area.value));
   $(".reply .esc").addEventListener("click", () => act("/api/key", { key: "esc" }));
   detail.querySelectorAll(".quick button").forEach(b => b.addEventListener("click", () => send(b.dataset.say)));
-  detail.querySelectorAll(".keys button").forEach(b => b.addEventListener("click", async () => {
-    await act("/api/key", { key: b.dataset.key });
-    setTimeout(() => loadScreen(), 300);
-  }));
+  // 「画面」を開いている間は、キーボードのキーをそのままエージェントに届ける（入力欄で打っているときと、⌘・Ctrl・Option・Shift つきは届けない）
+  const KEYMAP = { ArrowUp: "up", ArrowDown: "down", Enter: "enter", Escape: "esc", Tab: "tab", " ": "space" };
+  let keyChain = Promise.resolve(), screenTimer = 0;
+  document.addEventListener("keydown", (e) => {
+    if (view.tab !== "screen" || isStatus() || !current() || e.isComposing) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (e.target.closest("textarea, input, select, dialog, [contenteditable]")) return;
+    const key = KEYMAP[e.key] || (/^[1-9]$/.test(e.key) ? e.key : null);
+    if (!key) return;
+    e.preventDefault();
+    keyChain = keyChain.then(() => act("/api/key", { key }));  // 押した順に届ける
+    clearTimeout(screenTimer);
+    screenTimer = setTimeout(() => keyChain.then(() => loadScreen()), 300);
+  });
   detail.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
   $(".open-diff").addEventListener("click", () => current() && openDiff(current()));
   // 節（まとめ役・全体像・Claude）は見出しを押すと右に出し、▾ で畳む（畳んだかどうかはこのブラウザに覚えておく）
