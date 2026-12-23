@@ -3,7 +3,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import datetime, subprocess, time
-import diff, hook, launch, server, status, store
+import claude_info, diff, hook, launch, server, status, store
 
 ENV = {"ZELLIJ_SESSION_NAME": "work00", "ZELLIJ_PANE_ID": "1"}
 
@@ -355,6 +355,32 @@ class StatusTest(unittest.TestCase):
         run.return_value = mock.Mock(stdout="", stderr="ログインしていません")
         with tempfile.TemporaryDirectory() as d, mock.patch.object(status, "DIR", d), self.assertRaises(RuntimeError):
             status.summarize(groups, "update", "claude", previous={}, run=run)
+
+
+class ClaudeInfoTest(unittest.TestCase):
+    def test_no_secrets(self):
+        spec = {"type": "http", "url": "https://mcp.example.com/v1?token=SECRET", "headers": {"Authorization": "Bearer SECRET"}}
+        self.assertEqual(claude_info.server_kind(spec), "http（mcp.example.com）")
+        spec = {"command": "/usr/local/bin/npx", "args": ["--key", "SECRET"], "env": {"API_KEY": "SECRET"}}
+        self.assertEqual(claude_info.server_kind(spec), "stdio（npx）")
+
+    def test_read(self):
+        with tempfile.TemporaryDirectory() as home:
+            claude = os.path.join(home, ".claude")
+            os.makedirs(os.path.join(claude, "skills", "ndl"))
+            with open(os.path.join(claude, "skills", "ndl", "SKILL.md"), "w") as f:
+                f.write("---\nname: ndl\ndescription: >-\n  国会図書館を使う作業。\n  ほかの説明。\n---\n本文")
+            with open(os.path.join(claude, "settings.json"), "w") as f:
+                json.dump({"model": "opus", "effortLevel": "medium", "hooks": {"Stop": [{"hooks": [{"command": "python3 /x/hook.py"}]}]}}, f)
+            with open(os.path.join(home, ".claude.json"), "w") as f:
+                json.dump({"mcpServers": {"pw": {"command": "npx", "env": {"K": "SECRET"}}},
+                           "skillUsage": {"ndl": {"usageCount": 3, "lastUsedAt": 1000}}}, f)
+            with mock.patch.object(claude_info, "HOME", home), mock.patch.object(claude_info, "CLAUDE", claude):
+                got = claude_info.Info().read()
+        self.assertEqual([(s["name"], s["desc"], s["count"]) for s in got["skills"]], [("ndl", "国会図書館を使う作業。", 3)])
+        self.assertEqual(got["mcp"], [{"name": "pw", "kind": "stdio（npx）", "scope": "どこでも"}])
+        self.assertEqual(got["hooks"], [{"event": "Stop", "matcher": "", "what": "hook.py"}])
+        self.assertNotIn("SECRET", json.dumps(got))
 
 
 if __name__ == "__main__":

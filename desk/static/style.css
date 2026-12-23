@@ -51,7 +51,7 @@ button:disabled { opacity: .5; cursor: default; }
 .side-head { border-bottom: 1px solid var(--line); }
 .side-foot { border-top: 1px solid var(--line); flex-wrap: wrap; }
 #counts { color: var(--sub); font-size: 12px; }
-#tree { flex: 1; overflow: auto; padding: 8px 6px 12px; }
+#tree { flex: 1; overflow: auto; padding: 8px 6px 12px; min-height: 0; }
 .node { position: relative; display: grid; grid-template-columns: 12px 1fr auto; column-gap: 6px; align-items: baseline;
         padding: 5px 8px; border-radius: 6px; cursor: pointer; }
 .node:hover { background: var(--card); }
@@ -135,15 +135,20 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 #new .result { font-size: 12px; color: var(--sub); }
 .ai code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--bg); padding: 0 3px; border-radius: 3px; }
 
-/* 状況（ツリーの下。全体像が親で、作業フォルダが枝） */
-#status-box { border-top: 1px solid var(--line); padding: 8px 6px; max-height: 55%; display: flex; flex-direction: column; min-height: 0; flex: none; }
-#status-box.folded .projects { display: none; }
-#status-box .projects { overflow: auto; min-height: 0; }
-.overview .fold { border: 0; background: none; padding: 0; font-size: 11px; color: var(--sub); width: 12px; align-self: center; }
-.overview .line2 { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; line-height: 1.45; }
-.overview .meta { grid-column: 2 / 4; display: flex; align-items: center; gap: 6px; margin-top: 3px; }
-.overview .when { color: var(--sub); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
-.overview .tidy { font-size: 11px; padding: 0 8px; flex: none; }
+/* 左の欄の節（まとめ役・全体像・Claude）：どれも同じ形。見出しの行（▾・名前・右の一言・3行までの概要・注記）と、その下の枝 */
+.sec { padding: 4px 0 10px; }
+.sec + .sec { border-top: 1px solid var(--line); padding-top: 10px; }
+.sec.folded > .children { display: none; }
+.sec.folded > .root .line2 { -webkit-line-clamp: 2; }
+.node.root { grid-template-columns: 12px 1fr auto; }
+.node.root .fold { border: 0; background: none; padding: 0; font-size: 11px; color: var(--sub); width: 12px; align-self: center; }
+.node.root .label { font-size: 15px; }
+.node.root .label .dot { display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.node.root .line2 { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; line-height: 1.45; margin-top: 2px; }
+.node.root .meta { grid-column: 2 / 4; display: flex; align-items: center; gap: 6px; margin-top: 3px; }
+.node.root .when { color: var(--sub); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.node.root .tidy { font-size: 11px; padding: 0 8px; flex: none; }
+.node.plain .dot { visibility: hidden; }
 .node.project .label { font-size: 13px; }
 .node.project .left { color: var(--asking); font-weight: normal; font-size: 11px; }
 .node.project .bar { grid-column: 2 / 4; height: 3px; background: var(--line); border-radius: 2px; margin-top: 3px; overflow: hidden; }
@@ -173,3 +178,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 .pane.status ul.done { color: var(--sub); }
 .pane.status .turn { border-top: 1px solid var(--line); padding-top: 6px; }
 .pane.status .open { font-size: 12px; color: var(--asking); }
+table.list { border-collapse: collapse; font-size: 13px; width: 100%; }
+table.list th { text-align: left; color: var(--sub); font-weight: normal; font-size: 12px; border-bottom: 1px solid var(--line); padding: 4px 8px; }
+table.list td { border-bottom: 1px solid var(--line); padding: 4px 8px; vertical-align: top; }
+.pane.status .h a { color: var(--ink); font-weight: 600; font-size: 14px; }
+table.list th, table.list td { white-space: nowrap; }
+table.list td:last-child { white-space: normal; width: 100%; }

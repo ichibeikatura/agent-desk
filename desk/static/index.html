@@ -18,21 +18,36 @@
       <button id="notify" type="button" hidden title="画面を見ていないときに、質問・許可待ち・終わったを知らせる">通知</button>
     </div>
     <div id="tree">
-      <div class="node root" data-key="manager">
-        <span class="dot"></span><span class="label">まとめ役</span><span class="elapsed"></span>
-        <div class="line2"></div>
-      </div>
-      <div class="children" id="agents"></div>
-    </div>
-    <div id="status-box">
-      <div class="node root overview" data-key="status">
-        <button type="button" class="fold" title="畳む・開く">▾</button>
-        <span class="label">全体像</span>
-        <span class="elapsed"></span>
-        <div class="line2"></div>
-        <div class="meta"><span class="when"></span><button type="button" class="tidy" title="今の記録から状況を書き直させる（AI、1〜2分）">整理</button></div>
-      </div>
-      <div class="children projects"></div>
+      <section class="sec" id="sec-manager">
+        <div class="node root" data-key="manager">
+          <button type="button" class="fold" title="畳む・開く">▾</button>
+          <span class="label"><span class="dot"></span>まとめ役</span>
+          <span class="elapsed"></span>
+          <div class="line2"></div>
+          <div class="meta"><span class="when"></span></div>
+        </div>
+        <div class="children" id="agents"></div>
+      </section>
+      <section class="sec" id="sec-status">
+        <div class="node root" data-key="status">
+          <button type="button" class="fold" title="畳む・開く">▾</button>
+          <span class="label">全体像</span>
+          <span class="elapsed"></span>
+          <div class="line2"></div>
+          <div class="meta"><span class="when"></span><button type="button" class="tidy" title="今の記録から状況を書き直させる（AI、1〜2分）">整理</button></div>
+        </div>
+        <div class="children projects"></div>
+      </section>
+      <section class="sec" id="sec-claude">
+        <div class="node root" data-key="claude">
+          <button type="button" class="fold" title="畳む・開く">▾</button>
+          <span class="label">Claude</span>
+          <span class="elapsed"></span>
+          <div class="line2"></div>
+          <div class="meta"><span class="when"></span></div>
+        </div>
+        <div class="children" id="claude-items"></div>
+      </section>
     </div>
     <div class="side-foot">
       <button id="open-new" type="button">＋ 新しい作業</button>

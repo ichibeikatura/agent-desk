@@ -21,6 +21,7 @@ const view = {
   drafts: new Map(),  // 選んでいるもの → 書きかけの文
   talkSig: "",
   status: null,  // /api/status の中身
+  claude: null,  // /api/claude の中身
   statusSig: "",
 };
 const detail = document.getElementById("detail");
@@ -80,7 +81,8 @@ function sendOnCmdEnter(area, send) {
 }
 
 const isManager = () => view.key === "manager";
-const isStatus = () => view.key === "status" || view.key.startsWith("status:");
+const isStatus = () => view.key === "status" || view.key.startsWith("status:") || isClaude();
+const isClaude = () => view.key === "claude" || view.key.startsWith("claude:");
 const current = () => isManager() ? view.manager.card : view.cards.get(view.key) || null;
 
 async function act(path, body) {
@@ -147,9 +149,21 @@ function renderTree(list) {
   });
   for (const [key, node] of view.nodes) if (!seenNodes.has(key)) { node.remove(); view.nodes.delete(key); }
   for (const [s, g] of view.groups) if (!seenGroups.has(s)) { g.remove(); view.groups.delete(s); }
-  const m = view.manager;
-  paintNode(document.querySelector(".node.root"), m.card, "まとめ役", view.quits["desk-manager"] && !view.quits["desk-manager"].end);
-  if (!m.running) document.querySelector(".node.root .line2").textContent = "止まっている（押して起動）";
+  paintManagerRoot(list);
+}
+
+// まとめ役の見出し：全体像と同じく、概要（最後の返事）を3行まで
+function paintManagerRoot(list) {
+  const m = view.manager, card = m.card;
+  const root = document.querySelector("#sec-manager .root");
+  root.className = "node root " + (card ? card.state : "off") + (view.key === "manager" ? " selected" : "");
+  root.querySelector(".elapsed").textContent = card ? LABEL[card.state] + " " + elapsed(card.since) : view.loaded ? "止まっている" : "";
+  const last = m.turns.length ? m.turns[m.turns.length - 1] : null;
+  root.querySelector(".line2").textContent = !m.running ? "止まっています。押すと右で起動できます"
+    : card && card.state === "working" ? (card.doing || "考えています…") : last ? (last.answer || last.prompt).replace(/\*\*|`/g, "") : "まだ何も頼んでいません";
+  const working = list.filter(c => c.state === "working").length, waiting = list.filter(c => ORDER[c.state] === 0).length;
+  const when = last && last.t ? new Date(last.t).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) + " の返事・" : "";
+  root.querySelector(".when").textContent = `${when}エージェント ${list.length}（作業中 ${working}・返事待ち ${waiting}）`;
 }
 
 // ---- 右の表示 ----
@@ -353,10 +367,10 @@ function focusLine(st) {
 
 function renderStatusBox() {
   const st = view.status;
-  const box = document.getElementById("status-box");
+  const box = document.getElementById("sec-status");
   if (!st) return;
   const s = st.summary;
-  const root = box.querySelector(".overview");
+  const root = box.querySelector(".root");
   const total = st.groups.reduce((n, g) => n + g.today, 0);
   root.querySelector(".elapsed").textContent = total >= 60 ? "今日 " + span(total) : "";
   root.querySelector(".line2").textContent = s ? s.overall : focusLine(st);
@@ -403,6 +417,7 @@ function projectCard(place, sum, group) {
 }
 
 function paintStatus() {
+  if (isClaude()) return paintClaude();
   const st = view.status;
   const pane = detail.querySelector(".pane.status");
   detail.className = "statusmode";
@@ -451,6 +466,102 @@ function paintStatus() {
   pane.replaceChildren(...items.filter(Boolean));
 }
 
+// ---- Claude の状況 ----
+
+const CLAUDE_PARTS = {
+  model: "モデルと考える深さ",
+  skills: "スキル",
+  mcp: "MCP",
+  plugins: "プラグイン",
+  hooks: "hook",
+};
+
+function claudeLines(c) {
+  const efforts = Object.entries(c.efforts).map(([m, e]) => `${m.replace("claude-", "")} は ${e}`).join("、");
+  const used = c.skills.filter(s => s.count).sort((a, b) => b.count - a.count).slice(0, 4).map(s => `${s.name} ${s.count}回`).join("、");
+  const scripts = [...new Set(c.hooks.map(h => h.what))];
+  return {
+    model: `${c.model || "既定"}（${c.effort || "既定"}）` + (efforts ? `。${efforts}` : "") + (c.mode ? `・${c.mode} モード` : ""),
+    skills: used ? `よく使う：${used}` : c.skills.map(s => s.name).join("、"),
+    mcp: c.mcp.map(m => m.name).join("、") || "なし",
+    plugins: c.plugins.map(p => `${p.name.split("@")[0]} ${p.version}${p.on ? "" : "（切）"}`).join("、") || "なし",
+    hooks: scripts.join("、") || "なし",
+  };
+}
+
+function claudeCount(c, part) {
+  return { model: "", skills: c.skills.length, mcp: c.mcp.length, plugins: c.plugins.length, hooks: c.hooks.length }[part];
+}
+
+function renderClaudeBox() {
+  const c = view.claude;
+  if (!c) return;
+  const sec = document.getElementById("sec-claude"), root = sec.querySelector(".root");
+  const lines = claudeLines(c);
+  root.classList.toggle("selected", view.key === "claude");
+  root.querySelector(".elapsed").textContent = c.version ? "v" + c.version : "";
+  root.querySelector(".line2").textContent = `${lines.model}。よく使うスキルは ${lines.skills.replace("よく使う：", "")}。`;
+  root.querySelector(".when").textContent = `スキル ${c.skills.length}・MCP ${c.mcp.length}・プラグイン ${c.plugins.length}・hook ${c.hooks.length}`;
+  const list = document.getElementById("claude-items");
+  const sig = JSON.stringify([view.key, lines]);
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  list.replaceChildren(...Object.entries(CLAUDE_PARTS).map(([part, name]) => {
+    const n = claudeCount(c, part);
+    const row = el("div", { className: "node plain" + (view.key === "claude:" + part ? " selected" : ""), onclick: () => select("claude:" + part) },
+                   el("span", { className: "dot" }), el("span", { className: "label" }, name), el("span", { className: "elapsed" }, n === "" ? "" : String(n)),
+                   el("div", { className: "line2" }, lines[part]));
+    row.dataset.key = "claude:" + part;
+    return row;
+  }));
+}
+
+function table(head, rows) {
+  return el("table", { className: "list" }, el("tr", {}, ...head.map(h => el("th", {}, h))),
+            ...rows.map(r => el("tr", {}, ...r.map(v => el("td", {}, v ?? "")))));
+}
+
+function claudePart(c, part) {
+  const day = (t) => t ? new Date(t * 1000).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" }) : "";
+  if (part === "model") return [table(["何の", "設定"], [["既定のモデル", c.model || "既定"], ["既定の考える深さ", c.effort || "既定"],
+    ...Object.entries(c.efforts).map(([m, e]) => [m + " の考える深さ", e]), ["許可のモード", c.mode || "既定"], ["Claude Code の版", c.version]])];
+  if (part === "skills") return [table(["名前", "どこの", "使った回数", "最後に使った日", "説明"], c.skills.map(s => [s.name, s.from, s.count || "", day(s.last), s.desc]))];
+  if (part === "mcp") return [table(["名前", "種類", "使える場所"], c.mcp.map(m => [m.name, m.kind, m.scope])),
+    el("p", { className: "hint" }, "claude.ai でつないだもの（Gmail・Google ドライブなど）は Mac の設定ファイルにないので、ここには出ません。秘密が入りうる引数・環境変数・URL のパスは出しません。")];
+  if (part === "plugins") return [table(["名前", "版", "入切", "スキル", "MCP"], c.plugins.map(p => [p.name, p.version, p.on ? "入" : "切", p.skills, p.mcp]))];
+  if (part === "hooks") return [table(["いつ", "対象", "動かすもの"], c.hooks.map(h => [h.event, h.matcher, h.what]))];
+  return [];
+}
+
+function paintClaude() {
+  const c = view.claude, pane = detail.querySelector(".pane.status");
+  detail.className = "statusmode";
+  detail.querySelectorAll(".body .pane").forEach(p => { p.hidden = p !== pane; });
+  $(".badge").textContent = "Claude";
+  for (const k of [".elapsed", ".title", ".place", ".quitting", ".gone"]) $(k).textContent = "";
+  const part = view.key.split(":")[1];
+  $(".name").textContent = part ? CLAUDE_PARTS[part] : "Claude の状況";
+  if (!c) { pane.replaceChildren(el("p", {}, "読んでいます…")); return; }
+  const sig = JSON.stringify([view.key, c]);
+  if (sig === view.statusSig) return;
+  view.statusSig = sig;
+  const parts = part ? [part] : Object.keys(CLAUDE_PARTS);
+  const items = [el("p", { className: "hint" }, `~/.claude と ~/.claude.json から読んでいます（1分ごと）。Claude Code ${c.version || ""}`)];
+  for (const p of parts) {
+    if (!part) items.push(el("div", { className: "h" }, el("a", { href: "#" + encodeURIComponent("claude:" + p) }, CLAUDE_PARTS[p])));
+    items.push(...claudePart(c, p));
+  }
+  pane.replaceChildren(...items);
+}
+
+async function refreshClaude() {
+  try {
+    view.claude = await api("/api/claude");
+    renderClaudeBox();
+    if (isClaude()) paintClaude();
+  } catch (e) { document.getElementById("status").textContent = "Claude の状況を読めません：" + e.message; }
+}
+
 async function tidy() {
   try {
     await api("/api/status/run", { mode: "tidy" });
@@ -484,18 +595,19 @@ function setupDetail() {
   }));
   detail.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
   $(".open-diff").addEventListener("click", () => current() && openDiff(current()));
-  document.querySelector(".node.root").addEventListener("click", () => select("manager"));
-  document.querySelector("#status-box .overview").addEventListener("click", (e) => { if (!e.target.closest("button")) select("status"); });
-  document.querySelector("#status-box .tidy").addEventListener("click", tidy);
-  // 状況の欄は畳める（畳んだかどうかはこのブラウザに覚えておく）
-  const box = document.getElementById("status-box"), fold = box.querySelector(".fold");
-  const setFold = (folded) => {
-    box.classList.toggle("folded", folded);
-    fold.textContent = folded ? "▸" : "▾";
-    localStorage.setItem("statusFolded", folded ? "1" : "");
-  };
-  setFold(!!localStorage.getItem("statusFolded"));
-  fold.addEventListener("click", () => setFold(!box.classList.contains("folded")));
+  // 節（まとめ役・全体像・Claude）は見出しを押すと右に出し、▾ で畳む（畳んだかどうかはこのブラウザに覚えておく）
+  document.querySelectorAll("#tree .sec").forEach(sec => {
+    const root = sec.querySelector(".root"), fold = sec.querySelector(".fold");
+    root.addEventListener("click", (e) => { if (!e.target.closest("button")) select(root.dataset.key); });
+    const setFold = (folded) => {
+      sec.classList.toggle("folded", folded);
+      fold.textContent = folded ? "▸" : "▾";
+      localStorage.setItem("fold:" + sec.id, folded ? "1" : "");
+    };
+    setFold(!!localStorage.getItem("fold:" + sec.id));
+    fold.addEventListener("click", () => setFold(!sec.classList.contains("folded")));
+  });
+  document.querySelector("#sec-status .tidy").addEventListener("click", tidy);
 
   const start = $(".start");
   start.addEventListener("click", async () => {
@@ -719,5 +831,7 @@ setupNew();
 select(view.key);
 refresh();
 refreshStatus();
+refreshClaude();
 setInterval(refresh, 2000);
 setInterval(refreshStatus, 10000);
+setInterval(refreshClaude, 60000);

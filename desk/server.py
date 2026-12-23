@@ -10,7 +10,7 @@ import argparse, json, os, re, secrets, shutil, subprocess, sys, threading, time
 import http.server, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import diff, launch, status, store
+import claude_info, diff, launch, status, store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
@@ -77,6 +77,7 @@ class Desk:
         self.quits = {}  # セッション → 終える途中の様子 {step, error, end}
         self.quit_lock = threading.Lock()
         self.journal = status.Journal()
+        self.info = claude_info.Info()
         self.summary = {"running": False, "error": "", "mode": ""}
         self.collected = (0, [])  # (集めた時刻, 作業フォルダごと)
 
@@ -461,6 +462,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 found = store.history(card["transcript"]) if card["transcript"] else {"title": "", "turns": []}
                 found["worklogs"] = store.worklogs(card["cwd"]) if card["cwd"] else []
                 return self.reply(200, found)
+            if url.path == "/api/claude":
+                return self.reply(200, self.desk.info.read(find_command("claude")))
             if url.path == "/api/status":
                 return self.reply(200, self.desk.status_view())
             if url.path == "/api/manager":
