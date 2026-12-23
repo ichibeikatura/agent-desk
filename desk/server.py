@@ -499,6 +499,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.desk.summarize(given.get("mode", "tidy"))
             elif self.path == "/api/quit":
                 return self.reply(200, self.desk.quit(given["s"], bool(given.get("log", True))))
+            elif self.path == "/api/claude/set":
+                return self.reply(200, self.desk.info.set(given["part"], given.get("name", ""), given.get("value")))
             elif self.path == "/api/manager/start":
                 return self.reply(200, self.desk.start_manager())
             else:

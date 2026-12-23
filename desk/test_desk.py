@@ -1,4 +1,4 @@
-import http.client, json, os, sys, tempfile, threading, unittest
+import http.client, json, os, shutil, sys, tempfile, threading, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -378,9 +378,69 @@ class ClaudeInfoTest(unittest.TestCase):
             with mock.patch.object(claude_info, "HOME", home), mock.patch.object(claude_info, "CLAUDE", claude):
                 got = claude_info.Info().read()
         self.assertEqual([(s["name"], s["desc"], s["count"]) for s in got["skills"]], [("ndl", "国会図書館を使う作業。", 3)])
-        self.assertEqual(got["mcp"], [{"name": "pw", "kind": "stdio（npx）", "scope": "どこでも"}])
+        self.assertEqual(got["mcp"], [{"name": "pw", "kind": "stdio（npx）", "scope": "どこでも", "can": True, "on": True}])
         self.assertEqual(got["hooks"], [{"event": "Stop", "matcher": "", "what": "hook.py"}])
         self.assertNotIn("SECRET", json.dumps(got))
+
+
+class ClaudeSetTest(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.claude = os.path.join(self.home, ".claude")
+        os.makedirs(os.path.join(self.claude, "skills", "ndl"))
+        with open(os.path.join(self.claude, "skills", "ndl", "SKILL.md"), "w") as f:
+            f.write("---\nname: ndl\ndescription: 国会図書館。\n---\n")
+        self.path = os.path.join(self.claude, "settings.json")
+        self.first = {"model": "opus", "autoMode": {"environment": ["日本語 — そのまま"]}, "hooks": {}}
+        with open(self.path, "w") as f:
+            f.write(json.dumps(self.first, indent=2, ensure_ascii=False) + "\n")
+        with open(os.path.join(self.home, ".claude.json"), "w") as f:
+            json.dump({"mcpServers": {"pw": {"command": "npx"}}}, f)
+        with open(os.path.join(self.claude, "zellij-send-usage.json"), "w") as f:
+            json.dump({"rate_limits": {"five_hour": {"used_percentage": 6, "resets_at": 100}}, "cost": {"total_cost_usd": 1}}, f)
+        self.patches = [mock.patch.object(claude_info, "HOME", self.home), mock.patch.object(claude_info, "CLAUDE", self.claude),
+                        mock.patch.object(claude_info, "BACKUP", os.path.join(self.home, "backup"))]
+        for p in self.patches:
+            p.start()
+        self.info = claude_info.Info()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        shutil.rmtree(self.home)
+
+    def saved(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def test_usage(self):
+        u = self.info.read()["usage"]
+        self.assertEqual((u["five_hour"], "seven_day" in u), ({"used": 6, "resets": 100}, False))
+
+    def test_set_and_undo(self):
+        self.info.set("effort", "", "high")
+        self.info.set("effort", "claude-opus-5-5", "xhigh")
+        self.info.set("skill", "ndl", "off")
+        got = self.info.set("mcp", "pw", False)
+        s = json.loads(self.saved())
+        self.assertEqual((s["effortLevel"], s["modelSettings"], s["skillOverrides"], s["deniedMcpServers"]),
+                         ("high", {"claude-opus-5-5": {"effortLevel": "xhigh"}}, {"ndl": "off"}, [{"serverName": "pw"}]))
+        self.assertEqual((got["skills"][0]["state"], got["mcp"][0]["on"]), ("off", False))
+        self.assertIn("日本語 — そのまま", self.saved())  # 書き方はそのまま（日本語をエスケープしない）
+        self.assertTrue(self.saved().endswith("}\n"))
+        self.info.set("effort", "", "")
+        self.info.set("effort", "claude-opus-5-5", "")
+        self.info.set("skill", "ndl", "on")
+        self.info.set("mcp", "pw", True)
+        self.assertEqual(json.loads(self.saved()), self.first)  # 戻すと元どおり
+        self.assertEqual(len(os.listdir(os.path.join(self.home, "backup"))) >= 1, True)
+
+    def test_refuses(self):
+        for part, name, value in [("effort", "", "huge"), ("model", "", "gpt"), ("skill", "nothing", "off"),
+                                  ("skill", "ndl", "maybe"), ("mcp", "nothing", False), ("plugin", "x@y", True), ("hooks", "", "")]:
+            with self.assertRaises(ValueError):
+                self.info.set(part, name, value)
+        self.assertEqual(json.loads(self.saved()), self.first)
 
 
 if __name__ == "__main__":

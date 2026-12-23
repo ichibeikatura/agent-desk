@@ -76,8 +76,11 @@ function cut(text, n) { text = text || ""; return text.length > n ? text.slice(0
 
 function showError(error) { $(".error").textContent = error ? String(error.message || error) : ""; }
 
+// Shift+Enter か ⌘Enter で送る（Enter だけなら改行。変換中の Enter は確定なので送らない）
 function sendOnCmdEnter(area, send) {
-  area.addEventListener("keydown", e => { if (e.key === "Enter" && e.metaKey && !e.isComposing) { e.preventDefault(); send(); } });
+  area.addEventListener("keydown", e => {
+    if (e.key === "Enter" && (e.metaKey || e.shiftKey) && !e.isComposing) { e.preventDefault(); send(); }
+  });
 }
 
 const isManager = () => view.key === "manager";
@@ -233,7 +236,7 @@ function paintDetail() {
   $(".start").hidden = !manager || view.manager.running || !view.loaded;
   $(".quit").hidden = !card || (quit && !quit.end);
   $(".quick").hidden = !manager;
-  $(".reply textarea").placeholder = manager ? "ここに話すと、全体を見て答えます（⌘Enter で送る）" : "返事（⌘Enter で送る）";
+  $(".reply textarea").placeholder = manager ? "ここに話すと、全体を見て答えます（Shift+Enter で送る）" : "返事（Shift+Enter で送る）";
   detail.querySelectorAll(".reply button, .quick button").forEach(b => { b.disabled = !card; });
   $(".quitting").textContent = !quit ? "" : quit.error ? `終えられませんでした：${quit.error}` : quit.step;
   $(".quitting").classList.toggle("failed", !!(quit && quit.error));
@@ -485,16 +488,23 @@ const CLAUDE_PARTS = {
   hooks: "hook",
 };
 
+const clock = (t) => new Date(t * 1000).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+const dayClock = (t) => new Date(t * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" });
+const sameDay = (t) => new Date(t * 1000).toDateString() === new Date().toDateString();
+const resetAt = (t) => t ? (sameDay(t) ? clock(t) : dayClock(t)) + " に戻る" : "";
+const USAGE = { five_hour: "5時間", seven_day: "7日" };
+
+// 枝の一言：それぞれの中身の要点だけ（見出しとは重ねない）
 function claudeLines(c) {
-  const efforts = Object.entries(c.efforts).map(([m, e]) => `${m.replace("claude-", "")} は ${e}`).join("、");
-  const used = c.skills.filter(s => s.count).sort((a, b) => b.count - a.count).slice(0, 4).map(s => `${s.name} ${s.count}回`).join("、");
-  const scripts = [...new Set(c.hooks.map(h => h.what))];
+  const off = (n) => n ? `（切っている ${n}）` : "";
+  const used = c.skills.filter(s => s.count && s.state !== "off").sort((a, b) => b.count - a.count).slice(0, 3).map(s => `${s.name} ${s.count}回`).join("、");
+  const mcpOff = c.mcp.filter(m => !m.on).length, plugOff = c.plugins.filter(p => !p.on).length, skillOff = c.skills.filter(s => s.state === "off").length;
   return {
-    model: `${c.model || "既定"}（${c.effort || "既定"}）` + (efforts ? `。${efforts}` : "") + (c.mode ? `・${c.mode} モード` : ""),
-    skills: used ? `よく使う：${used}` : c.skills.map(s => s.name).join("、"),
-    mcp: c.mcp.map(m => m.name).join("、") || "なし",
-    plugins: c.plugins.map(p => `${p.name.split("@")[0]} ${p.version}${p.on ? "" : "（切）"}`).join("、") || "なし",
-    hooks: scripts.join("、") || "なし",
+    model: `${c.model || "既定"}・${c.effort || "既定"}` + (c.mode ? `・${c.mode} モード` : ""),
+    skills: (used ? `よく使う：${used}` : "") + off(skillOff),
+    mcp: c.mcp.filter(m => m.on).map(m => m.name).join("、") + off(mcpOff),
+    plugins: c.plugins.map(p => `${p.name.split("@")[0]}${p.on ? "" : "（切）"}`).join("、") || "なし",
+    hooks: [...new Set(c.hooks.map(h => h.what))].join("、") || "なし",
   };
 }
 
@@ -502,16 +512,19 @@ function claudeCount(c, part) {
   return { model: "", skills: c.skills.length, mcp: c.mcp.length, plugins: c.plugins.length, hooks: c.hooks.length }[part];
 }
 
+// 見出し：使用量（/usage と同じ数字）
 function renderClaudeBox() {
   const c = view.claude;
   if (!c) return;
   const sec = document.getElementById("sec-claude"), root = sec.querySelector(".root");
-  const lines = claudeLines(c);
+  const u = c.usage || {};
   root.classList.toggle("selected", view.key === "claude");
-  root.querySelector(".elapsed").textContent = c.version ? "v" + c.version : "";
-  root.querySelector(".line2").textContent = `${lines.model}。よく使うスキルは ${lines.skills.replace("よく使う：", "")}。`;
-  root.querySelector(".when").textContent = `スキル ${c.skills.length}・MCP ${c.mcp.length}・プラグイン ${c.plugins.length}・hook ${c.hooks.length}`;
+  root.querySelector(".elapsed").textContent = u.five_hour ? `5時間 ${u.five_hour.used}%` : "";
+  root.querySelector(".line2").textContent = !u.at ? "使用量の記録がまだありません（Claude Code のステータスラインが動くと出ます）"
+    : Object.entries(USAGE).filter(([k]) => u[k]).map(([k, name]) => `${name}で ${u[k].used}%（${resetAt(u[k].resets)}）`).join("・");
+  root.querySelector(".when").textContent = (u.at ? `${clock(u.at)} の記録・` : "") + `Claude Code ${c.version ? "v" + c.version : ""}`;
   const list = document.getElementById("claude-items");
+  const lines = claudeLines(c);
   const sig = JSON.stringify([view.key, lines]);
   if (list.dataset.sig === sig) return;
   list.dataset.sig = sig;
@@ -530,16 +543,69 @@ function table(head, rows) {
             ...rows.map(r => el("tr", {}, ...r.map(v => el("td", {}, v ?? "")))));
 }
 
+async function setClaude(part, name, value) {
+  showError("");
+  try {
+    view.claude = await api("/api/claude/set", { part, name, value });
+    view.statusSig = "";
+    renderClaudeBox();
+    paintClaude();
+  } catch (e) { showError(e); view.statusSig = ""; paintClaude(); }
+}
+
+function choose(options, current, onchange) {
+  const box = el("select", { onchange: () => onchange(box.value) },
+                 ...options.map(([value, label]) => el("option", { value }, label)));
+  box.value = current;
+  return box;
+}
+
+function toggle(on, onclick) {
+  return el("button", { type: "button", className: "switch" + (on ? " on" : ""), onclick: () => onclick(!on) }, on ? "入" : "切");
+}
+
+const WRITES = "変えると ~/.claude/settings.json に書きます（書く前の写しを ~/.local/state/agent-desk/settings-backup/ に残します）。新しく起動するセッションから効きます。";
+
 function claudePart(c, part) {
   const day = (t) => t ? new Date(t * 1000).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" }) : "";
-  if (part === "model") return [table(["何の", "設定"], [["既定のモデル", c.model || "既定"], ["既定の考える深さ", c.effort || "既定"],
-    ...Object.entries(c.efforts).map(([m, e]) => [m + " の考える深さ", e]), ["許可のモード", c.mode || "既定"], ["Claude Code の版", c.version]])];
-  if (part === "skills") return [table(["名前", "どこの", "使った回数", "最後に使った日", "説明"], c.skills.map(s => [s.name, s.from, s.count || "", day(s.last), s.desc]))];
-  if (part === "mcp") return [table(["名前", "種類", "使える場所"], c.mcp.map(m => [m.name, m.kind, m.scope])),
+  const efforts = [["", "既定"], ...c.choices.efforts.map(e => [e, e])];
+  if (part === "model") return [table(["何の", "設定"], [
+      ["既定のモデル", choose([["", "既定"], ...c.choices.models.map(m => [m, m])], c.model, v => setClaude("model", "", v))],
+      ["既定の考える深さ", choose(efforts, c.effort, v => setClaude("effort", "", v))],
+      ...Object.keys(c.efforts).map(m => [m + " の考える深さ", choose(efforts, c.efforts[m], v => setClaude("effort", m, v))]),
+      ["許可のモード", c.mode || "既定"], ["Claude Code の版", c.version]]),
+    el("p", { className: "hint" }, WRITES + " 許可のモードは見るだけです。")];
+  if (part === "skills") return [table(["名前", "どこの", "使い方", "使った回数", "最後に使った日", "説明"], c.skills.map(s =>
+      [s.name, s.from, choose(Object.entries(c.choices.skills), s.state, v => setClaude("skill", s.name, v)), s.count || "", day(s.last), s.desc])),
+    el("p", { className: "hint" }, "「名前だけ見せる」は説明を AI に渡さない、「自分で呼ぶときだけ」は AI からは呼ばず /名前 でだけ使う。" + WRITES)];
+  if (part === "mcp") return [table(["名前", "入切", "種類", "使える場所"], c.mcp.map(m =>
+      [m.name, m.can ? toggle(m.on, v => setClaude("mcp", m.name, v)) : "プラグインで", m.kind, m.scope])),
+    el("p", { className: "hint" }, "切ると deniedMcpServers に入り、どのフォルダでも使わなくなります。プラグインの MCP はプラグインごと切ります。" + WRITES),
     el("p", { className: "hint" }, "claude.ai でつないだもの（Gmail・Google ドライブなど）は Mac の設定ファイルにないので、ここには出ません。秘密が入りうる引数・環境変数・URL のパスは出しません。")];
-  if (part === "plugins") return [table(["名前", "版", "入切", "スキル", "MCP"], c.plugins.map(p => [p.name, p.version, p.on ? "入" : "切", p.skills, p.mcp]))];
-  if (part === "hooks") return [table(["いつ", "対象", "動かすもの"], c.hooks.map(h => [h.event, h.matcher, h.what]))];
+  if (part === "plugins") return [table(["名前", "入切", "版", "スキル", "MCP"], c.plugins.map(p =>
+      [p.name, toggle(p.on, v => setClaude("plugin", p.name, v)), p.version, p.skills, p.mcp])),
+    el("p", { className: "hint" }, "切ると、中のスキルと MCP がまとめて使えなくなります。" + WRITES)];
+  if (part === "hooks") return [table(["いつ", "対象", "動かすもの"], c.hooks.map(h => [h.event, h.matcher, h.what])),
+    el("p", { className: "hint" }, "hook は全部のセッションに響くので、ここでは見るだけです。")];
   return [];
+}
+
+// 見出しを押したとき：使用量と、「いま動いているもの」「全体像」の概要を1枚に
+function claudeTop(c) {
+  const u = c.usage || {};
+  const items = [el("div", { className: "h" }, "使用量" + (u.at ? `（${clock(u.at)} の記録。/usage と同じ数字）` : ""))];
+  if (!u.at) items.push(el("p", { className: "hint" }, "まだ記録がありません。Claude Code のステータスラインが動くと出ます。"));
+  else items.push(el("div", { className: "spent usage" }, ...Object.entries(USAGE).filter(([k]) => u[k]).map(([k, name]) =>
+    el("div", { className: "srow" }, el("span", {}, name),
+       el("span", { className: "sbar" }, el("i", { className: "today " + (u[k].used >= 80 ? "high" : ""), style: `width:${Math.min(100, u[k].used)}%` })),
+       el("span", { className: "elapsed" }, `${u[k].used}%・${resetAt(u[k].resets)}`)))));
+  for (const [id, key, name] of [["sec-manager", "manager", "いま動いているもの"], ["sec-status", "status", "全体像"]]) {
+    const root = document.querySelector(`#${id} .root`);
+    items.push(el("div", { className: "h" }, el("a", { href: "#" + key }, name)),
+               el("p", { className: "overall" }, root.querySelector(".line2").textContent || "まだありません"),
+               el("div", { className: "when" }, root.querySelector(".when").textContent));
+  }
+  return items;
 }
 
 function paintClaude() {
@@ -549,18 +615,14 @@ function paintClaude() {
   $(".badge").textContent = "Claude";
   for (const k of [".elapsed", ".title", ".place", ".quitting", ".gone"]) $(k).textContent = "";
   const part = view.key.split(":")[1];
-  $(".name").textContent = part ? CLAUDE_PARTS[part] : "Claude の状況";
+  $(".name").textContent = part ? CLAUDE_PARTS[part] : "Claude";
   if (!c) { pane.replaceChildren(el("p", {}, "読んでいます…")); return; }
-  const sig = JSON.stringify([view.key, c]);
+  const top = part ? "" : ["#sec-manager", "#sec-status"].map(id => document.querySelector(id + " .root").innerText).join("|");
+  const sig = JSON.stringify([view.key, c, top]);
   if (sig === view.statusSig) return;
+  if (pane.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;  // 選んでいる途中は描き直さない
   view.statusSig = sig;
-  const parts = part ? [part] : Object.keys(CLAUDE_PARTS);
-  const items = [el("p", { className: "hint" }, `~/.claude と ~/.claude.json から読んでいます（1分ごと）。Claude Code ${c.version || ""}`)];
-  for (const p of parts) {
-    if (!part) items.push(el("div", { className: "h" }, el("a", { href: "#" + encodeURIComponent("claude:" + p) }, CLAUDE_PARTS[p])));
-    items.push(...claudePart(c, p));
-  }
-  pane.replaceChildren(...items);
+  pane.replaceChildren(...(part ? claudePart(c, part) : claudeTop(c)));
 }
 
 async function refreshClaude() {
@@ -694,7 +756,7 @@ function composeNotes() {
 function noteInput(row, note) {
   const next = row.nextElementSibling;
   if (next && next.classList.contains("note-row")) { next.querySelector("textarea").focus(); return; }
-  const area = el("textarea", { rows: 2, placeholder: "この行へのメモ（⌘Enter で足す）" });
+  const area = el("textarea", { rows: 2, placeholder: "この行へのメモ（Shift+Enter で足す）" });
   const add = () => {
     if (!area.value.trim()) return;
     diffState.notes.push({ ...note, note: area.value });

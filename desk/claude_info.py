@@ -1,12 +1,21 @@
-"""Claude Code の状況：版、モデルと考える深さ、スキル、MCP、プラグイン、hook。設定ファイルを読むだけ。
+"""Claude Code の状況：使用量、版、モデルと考える深さ、スキル、MCP、プラグイン、hook。
+
+読むのは設定ファイルと、ステータスラインが残す使用量（~/.claude/zellij-send-usage.json の rate_limits だけ）。
+画面で選んだときだけ ~/.claude/settings.json の決まった項目（model・effortLevel・modelSettings の effortLevel・
+skillOverrides・enabledPlugins・deniedMcpServers）を書き換える。書く前の写しを BACKUP に残す。hook は書き換えない。
 
 秘密が入りうるところ（MCP の env・args・headers、URL のパスや問い合わせ）は読み出さない。
 出すのは名前と種類（stdio ならコマンドの名前、http ならホスト名）だけ。
 """
-import glob, json, os, re, subprocess, time, urllib.parse
+import glob, json, os, re, subprocess, tempfile, threading, time, urllib.parse
 
 HOME = os.path.expanduser("~")
 CLAUDE = os.path.join(HOME, ".claude")
+BACKUP = os.path.join(HOME, ".local", "state", "agent-desk", "settings-backup")
+KEEP_BACKUP = 30
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODELS = ("opus", "sonnet", "haiku", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+SKILL_STATES = {"on": "使う", "name-only": "名前だけ見せる", "user-invocable-only": "自分で呼ぶときだけ", "off": "切る"}
 
 
 def load(path):
@@ -47,9 +56,99 @@ def short(path):
     return "~" + path[len(HOME):] if path.startswith(HOME) else path
 
 
+def usage():
+    """5時間と7日の使用割合（/usage と同じ数字）。ステータスラインのフックが最後に書いた時刻も返す。"""
+    path = os.path.join(CLAUDE, "zellij-send-usage.json")
+    limits = load(path).get("rate_limits") or {}
+    out = {}
+    for key in ("five_hour", "seven_day"):
+        v = limits.get(key) or {}
+        if isinstance(v.get("used_percentage"), (int, float)):
+            out[key] = {"used": v["used_percentage"], "resets": v.get("resets_at") or 0}
+    if out:
+        out["at"] = os.path.getmtime(path)
+    return out
+
+
+def write_settings(path, settings, before):
+    """書く前の写しを残してから、同じ書き方（2字下げ・そのままの日本語・末尾の改行）でまとめて置き換える。"""
+    os.makedirs(BACKUP, exist_ok=True)
+    with open(os.path.join(BACKUP, time.strftime("settings-%Y-%m-%d-%H%M%S.json")), "w", encoding="utf-8") as f:
+        f.write(before)
+    for old in sorted(glob.glob(os.path.join(BACKUP, "settings-*.json")))[:-KEEP_BACKUP]:
+        os.remove(old)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".settings-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    os.replace(tmp, path)
+
+
 class Info:
     def __init__(self, ttl=60):
         self.ttl, self.at, self.cached, self.version = ttl, 0, None, ("", 0)
+        self.lock = threading.Lock()
+
+    def set(self, part, name, value):
+        """画面で選んだ設定を ~/.claude/settings.json に書く。選べる値以外は断る。"""
+        path = os.path.join(CLAUDE, "settings.json")
+        with self.lock:
+            with open(path, encoding="utf-8") as f:
+                before = f.read()
+            settings = json.loads(before)  # 読めない設定ファイルには書かない
+            self.at = 0
+            now = self.read()
+            if part == "model":
+                if value and value not in now["choices"]["models"]:
+                    raise ValueError("選べないモデルです：%s" % value)
+                settings["model"] = value
+                if not value:
+                    settings.pop("model")
+            elif part == "effort":
+                if value and value not in EFFORTS:
+                    raise ValueError("選べない考える深さです：%s" % value)
+                if not name:
+                    settings["effortLevel"] = value
+                    if not value:
+                        settings.pop("effortLevel")
+                else:
+                    if name not in now["choices"]["models"]:
+                        raise ValueError("知らないモデルです：%s" % name)
+                    per = settings.setdefault("modelSettings", {}).setdefault(name, {})
+                    per["effortLevel"] = value
+                    if not value:
+                        per.pop("effortLevel")
+                        if not per:
+                            settings["modelSettings"].pop(name)
+                        if not settings["modelSettings"]:
+                            settings.pop("modelSettings")
+            elif part == "skill":
+                if name not in [x["name"] for x in now["skills"]] or value not in SKILL_STATES:
+                    raise ValueError("変えられないスキルか値です：%s %s" % (name, value))
+                over = settings.setdefault("skillOverrides", {})
+                over[name] = value
+                if value == "on":
+                    over.pop(name)
+                if not over:
+                    settings.pop("skillOverrides")
+            elif part == "plugin":
+                if name not in [x["name"] for x in now["plugins"]] or not isinstance(value, bool):
+                    raise ValueError("変えられないプラグインです：%s" % name)
+                settings.setdefault("enabledPlugins", {})[name] = value
+            elif part == "mcp":
+                if name not in [x["name"] for x in now["mcp"] if x["can"]] or not isinstance(value, bool):
+                    raise ValueError("ここでは入り切りできない MCP です：%s" % name)
+                denied = [d for d in settings.get("deniedMcpServers") or [] if d.get("serverName") != name]
+                if not value:
+                    denied.append({"serverName": name})
+                settings["deniedMcpServers"] = denied
+                if not denied:
+                    settings.pop("deniedMcpServers")
+            else:
+                raise ValueError("変えられない項目です：%s" % part)
+            write_settings(path, settings, before)
+            self.at = 0
+        return self.read()
 
     def claude_version(self, claude):
         if claude and time.time() - self.version[1] > 600:
@@ -62,20 +161,22 @@ class Info:
 
     def read(self, claude=None):
         if self.cached and time.time() - self.at < self.ttl:
-            return self.cached
+            return dict(self.cached, usage=usage())
         settings = load(os.path.join(CLAUDE, "settings.json"))
         state = load(os.path.join(HOME, ".claude.json"))
-        usage = state.get("skillUsage") or {}
+        counts = state.get("skillUsage") or {}
+        overrides = settings.get("skillOverrides") or {}
+        denied = {d.get("serverName") for d in settings.get("deniedMcpServers") or [] if isinstance(d, dict)}
 
         def used(name):
-            u = usage.get(name) or {}
+            u = counts.get(name) or {}
             return {"count": u.get("usageCount", 0), "last": (u.get("lastUsedAt") or 0) / 1000}
 
         skills = []
         for path in sorted(glob.glob(os.path.join(CLAUDE, "skills", "*", "SKILL.md"))):
             name, desc = front(path)
             name = name or os.path.basename(os.path.dirname(path))
-            skills.append({"name": name, "desc": desc, "from": "自分の", **used(name)})
+            skills.append({"name": name, "desc": desc, "from": "自分の", "state": overrides.get(name, "on"), **used(name)})
 
         plugins, mcp = [], []
         installed = (load(os.path.join(CLAUDE, "plugins", "installed_plugins.json")).get("plugins") or {})
@@ -91,14 +192,14 @@ class Info:
             if on:
                 for name, desc in mine:
                     full = "%s:%s" % (plugin, name)
-                    skills.append({"name": full, "desc": desc, "from": "プラグイン", **used(full)})
+                    skills.append({"name": full, "desc": desc, "from": "プラグイン", "state": overrides.get(full, "on"), **used(full)})
                 for name, spec in servers.items():
-                    mcp.append({"name": name, "kind": server_kind(spec), "scope": "プラグイン " + plugin})
+                    mcp.append({"name": name, "kind": server_kind(spec), "scope": "プラグイン " + plugin, "can": False, "on": True})
         for name, spec in (state.get("mcpServers") or {}).items():
-            mcp.append({"name": name, "kind": server_kind(spec), "scope": "どこでも"})
+            mcp.append({"name": name, "kind": server_kind(spec), "scope": "どこでも", "can": True, "on": name not in denied})
         for project, conf in (state.get("projects") or {}).items():
             for name, spec in (conf.get("mcpServers") or {}).items():
-                mcp.append({"name": name, "kind": server_kind(spec), "scope": short(project)})
+                mcp.append({"name": name, "kind": server_kind(spec), "scope": short(project), "can": True, "on": name not in denied})
 
         hooks = []
         for event, groups in (settings.get("hooks") or {}).items():
@@ -110,12 +211,16 @@ class Info:
                                   "what": script[-1] if script else os.path.basename(command.split()[0]) if command.split() else h.get("type", "")})
 
         efforts = {m: (v or {}).get("effortLevel", "") for m, v in (settings.get("modelSettings") or {}).items()}
+        models = list(MODELS) + [m for m in efforts if m not in MODELS]
+        if settings.get("model") and settings["model"] not in models:
+            models.append(settings["model"])
         self.cached = {
             "version": self.claude_version(claude),
             "model": settings.get("model", ""), "effort": settings.get("effortLevel", ""), "efforts": efforts,
             "mode": (settings.get("permissions") or {}).get("defaultMode", "") or ("auto" if settings.get("autoMode") else ""),
             "skills": sorted(skills, key=lambda s: (-s["last"], s["name"])),
             "mcp": mcp, "plugins": plugins, "hooks": hooks,
+            "choices": {"models": models, "efforts": list(EFFORTS), "skills": SKILL_STATES},
         }
         self.at = time.time()
-        return self.cached
+        return dict(self.cached, usage=usage())

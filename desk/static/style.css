@@ -187,3 +187,9 @@ table.list td:last-child { white-space: normal; width: 100%; }
 #detail.talkmode .badge { background: var(--ink); color: var(--card); }
 /* .error はエラー文の欄の印でもあるので、状態が「エラー」の行や右の表示には字の色と大きさをかけない */
 .node.error, #detail.error { color: inherit; font-size: inherit; }
+.switch { min-width: 36px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--sub); }
+.switch.on { background: var(--done); border-color: var(--done); color: #fff; }
+table.list select { font: inherit; font-size: 12px; }
+.pane.status .sbar i.today.high { background: var(--asking); }
+.pane.status .h a { text-decoration: none; }
+.pane.status .usage .srow { grid-template-columns: 180px 1fr 260px; }
