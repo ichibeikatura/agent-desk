@@ -3,7 +3,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import datetime, subprocess, time
-import diff, hook, launch, server, store
+import diff, hook, launch, server, status, store
 
 ENV = {"ZELLIJ_SESSION_NAME": "work00", "ZELLIJ_PANE_ID": "1"}
 
@@ -281,6 +281,78 @@ class QuitTest(unittest.TestCase):
         send.assert_not_called()  # 作業中のエージェントには /exit を打ち込まない
         z.assert_called_with("delete-session", "--force", "w00", timeout=10)
         self.assertEqual(desk.quits["w00"]["step"], "終えました")
+
+
+class StatusTest(unittest.TestCase):
+    def test_open_items(self):
+        answer = """直しました。
+
+**未確認の点**
+- 実機では試していません
+- 電池の持ち
+
+| 表 | です |
+**commit**：abc123"""
+        self.assertEqual(status.open_items(answer), ["実機では試していません", "電池の持ち"])
+        self.assertEqual(status.open_items("**未確認**：通知はまだ試していません。"), ["通知はまだ試していません。"])
+        self.assertEqual(status.open_items("全部終わりました。"), [])
+
+    def test_due(self):
+        at = lambda h, m=0: datetime.datetime(2026, 12, 23, h, m).timestamp()
+        self.assertTrue(status.due(at(13, 5), at(9, 30), at(12)))  # 13時を過ぎ、前の要約のあとにやりとりがある
+        self.assertFalse(status.due(at(13, 5), at(9, 30), at(9, 0)))  # 新しいやりとりがない
+        self.assertFalse(status.due(at(12, 0), at(9, 30), at(11)))  # まだ次の時刻になっていない
+        self.assertTrue(status.due(at(8, 0), at(17, 0) - 86400, at(7)))  # 朝早くは前の日の18時が区切り
+        self.assertEqual(status.next_slot(at(10)), "13:00")
+        self.assertEqual(status.next_slot(at(19)), "明日 9:00")
+
+    def test_collect(self):
+        with tempfile.TemporaryDirectory(dir=os.path.expanduser("~/.local/state")) as home:
+            repo = os.path.join(home, "repo")
+            os.makedirs(os.path.join(repo, ".git"))
+            projects = os.path.join(home, "projects", "x")
+            os.makedirs(projects)
+            now = time.time()
+            iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat()
+            lines = [
+                {"type": "user", "timestamp": iso(now - 9 * 86400), "cwd": home, "sessionId": "s1", "message": {"content": "昔"}},
+                {"type": "user", "timestamp": iso(now - 600), "cwd": home, "sessionId": "s1", "message": {"content": "直して"}},
+                {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": repo + "/a.py"}},
+                                                              {"type": "text", "text": "直しました。\n\n**未確認の点**\n- 実機"}]}},
+                {"type": "user", "timestamp": iso(now - 300), "cwd": home, "sessionId": "s1", "message": {"content": "1で"}},
+                {"type": "user", "timestamp": iso(now - 200), "isCompactSummary": True, "message": {"content": "要約"}},
+            ]
+            with open(os.path.join(projects, "s1.jsonl"), "w") as f:
+                f.write("\n".join(json.dumps(l, ensure_ascii=False) for l in lines) + "\n")
+            j = status.Journal(os.path.join(home, "projects"))
+            groups = j.collect([{"t": now - 250, "sid": "s1", "cwd": home, "session": "w00"}], now=now)
+            self.assertEqual([g["root"] for g in groups], [repo])  # 触ったファイルのリポジトリに入り、「1で」もその続きになる
+            self.assertEqual([t["prompt"] for t in groups[0]["turns"]], ["1で", "直して"])
+            self.assertEqual(groups[0]["open"], ["実機"])
+            self.assertEqual(groups[0]["turns"][0]["session"], "w00")
+            with open(os.path.join(projects, "s1.jsonl"), "a") as f:  # 増えた分だけ読む
+                f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "はい"}]}}) + "\n")
+            self.assertEqual(j.collect([], now=now)[0]["turns"][0]["answer"], "はい")
+
+    def test_summarize(self):
+        groups = [{"place": "~/repo", "name": "repo", "logs": [], "last": 0,
+                   "turns": [{"t": time.time(), "session": "w00", "prompt": "直して", "answer": "直しました", "open": ["実機"]}]}]
+        reply = {"is_error": False, "structured_output": {"overall": "全体", "projects": [
+            {"place": "~/repo", "now": "直した", "next": ["実機"], "done": []},
+            {"place": "~/作り話", "now": "材料にない", "next": [], "done": []}]}}
+        run = mock.Mock(return_value=mock.Mock(stdout=json.dumps(reply), stderr=""))
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(status, "DIR", d):
+            saved = status.summarize(groups, "tidy", "claude", previous={}, run=run)
+            self.assertEqual([p["place"] for p in saved["projects"]], ["~/repo"])  # 材料にない場所は捨てる
+            self.assertEqual(status.latest()["overall"], "全体")
+        words, given = run.call_args[0][0], run.call_args[1]
+        self.assertIn("--no-session-persistence", words)
+        self.assertEqual(words[words.index("--tools") + 1], "")
+        self.assertIn("直して", given["input"])
+        self.assertFalse(any(k.startswith("ZELLIJ") for k in given["env"]))
+        run.return_value = mock.Mock(stdout="", stderr="ログインしていません")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(status, "DIR", d), self.assertRaises(RuntimeError):
+            status.summarize(groups, "update", "claude", previous={}, run=run)
 
 
 if __name__ == "__main__":

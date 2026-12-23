@@ -20,6 +20,8 @@ const view = {
   loaded: false,
   drafts: new Map(),  // 選んでいるもの → 書きかけの文
   talkSig: "",
+  status: null,  // /api/status の中身
+  statusSig: "",
 };
 const detail = document.getElementById("detail");
 const $ = (sel) => detail.querySelector(sel);
@@ -78,6 +80,7 @@ function sendOnCmdEnter(area, send) {
 }
 
 const isManager = () => view.key === "manager";
+const isStatus = () => view.key === "status" || view.key.startsWith("status:");
 const current = () => isManager() ? view.manager.card : view.cards.get(view.key) || null;
 
 async function act(path, body) {
@@ -151,7 +154,7 @@ function renderTree(list) {
 
 // ---- 右の表示 ----
 
-function tabsFor() { return isManager() ? ["talk", "screen"] : ["screen", "history"]; }
+function tabsFor() { return isStatus() ? ["status"] : isManager() ? ["talk", "screen"] : ["screen", "history"]; }
 
 function select(key, tab) {
   if (key !== view.key) {
@@ -160,6 +163,7 @@ function select(key, tab) {
     view.key = key;
     view.tab = null;
     view.talkSig = "";
+    view.statusSig = "";
     $(".ask").dataset.sig = "";
     $(".screen pre").textContent = "";
     $(".history").replaceChildren();
@@ -168,7 +172,7 @@ function select(key, tab) {
     history.replaceState(null, "", "#" + encodeURIComponent(key));
   }
   setTab(tab || view.tab || tabsFor()[0]);
-  document.querySelectorAll(".node").forEach(n => n.classList.toggle("selected", n.dataset.key === key));
+  document.querySelectorAll(".node, .project, .slink").forEach(n => n.classList.toggle("selected", n.dataset.key === key));
   paintDetail();
 }
 
@@ -188,10 +192,13 @@ function setTab(tab) {
 }
 
 function paintDetail() {
+  detail.classList.toggle("statusmode", isStatus());
+  if (isStatus()) return paintStatus();
   const card = current(), manager = isManager();
   const session = manager ? "desk-manager" : view.key.split(" ")[0];
   const quit = view.quits[session];
   detail.className = card ? card.state : "off";
+  detail.querySelector(".pane.status").hidden = true;
   $(".badge").textContent = card ? LABEL[card.state] || card.state : !view.loaded ? "読んでいます" : manager ? "止まっている" : "なし";
   $(".name").textContent = manager ? "まとめ役" : view.key.replace(" terminal_1", "").replace(" terminal_", " #");
   $(".elapsed").textContent = card ? elapsed(card.since) : "";
@@ -311,6 +318,110 @@ function paintTalk() {
   talk.scrollTop = talk.scrollHeight;
 }
 
+// ---- 状況 ----
+
+const hhmm = (t) => new Date(t * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const bullets = (items, cls) => items && items.length ? el("ul", { className: cls || "" }, ...items.map(i => el("li", {}, rich(i)))) : null;
+
+function summaryOf(place) {
+  const s = view.status && view.status.summary;
+  return s ? (s.projects || []).find(p => p.place === place) : null;
+}
+
+function renderStatusBox() {
+  const st = view.status;
+  const box = document.getElementById("status-box");
+  if (!st) return;
+  const s = st.summary;
+  box.querySelector(".when").textContent = st.running ? (st.mode === "tidy" ? "整理しています…" : "要約しています…")
+    : s ? `${hhmm(s.t)} の要約・次は ${st.next}` : `まだ要約がありません・次は ${st.next}`;
+  box.querySelector(".tidy").disabled = st.running;
+  const list = box.querySelector(".projects");
+  const sig = JSON.stringify([s && s.t, st.groups.map(g => [g.place, g.last, g.open.length])]);
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  list.replaceChildren(...st.groups.slice(0, 12).map(g => {
+    const sum = summaryOf(g.place);
+    const left = sum ? sum.next.length : g.open.length;
+    const row = el("div", { className: "project", onclick: () => select("status:" + g.place) },
+                   el("span", { className: "label" }, g.name), el("span", { className: "elapsed" }, elapsed(g.last)),
+                   left ? el("span", { className: "left", title: "やり残し" }, "残り" + left) : el("span"),
+                   el("div", { className: "line2" }, cut(sum ? sum.now : g.turns[0] && g.turns[0].prompt, 90)));
+    row.dataset.key = "status:" + g.place;
+    row.classList.toggle("selected", row.dataset.key === view.key);
+    return row;
+  }));
+}
+
+function projectCard(place, sum, group) {
+  return el("div", { className: "pcard" },
+            el("div", { className: "phead" },
+               el("a", { href: "#" + encodeURIComponent("status:" + place) }, group ? group.name : place),
+               el("span", { className: "place" }, place),
+               group ? el("span", { className: "elapsed" }, elapsed(group.last) + "前") : null),
+            sum ? el("p", {}, rich(sum.now)) : null,
+            sum && sum.next.length ? el("div", { className: "h" }, "やり残し") : null, sum ? bullets(sum.next, "next") : null,
+            sum && sum.done.length ? el("div", { className: "h" }, "最近終わったこと") : null, sum ? bullets(sum.done, "done") : null,
+            !sum && group && group.open.length ? el("div", { className: "h" }, "やり残し（返事から）") : null,
+            !sum && group ? bullets(group.open, "next") : null);
+}
+
+function paintStatus() {
+  const st = view.status;
+  const pane = detail.querySelector(".pane.status");
+  detail.className = "statusmode";
+  detail.querySelectorAll(".body .pane").forEach(p => { p.hidden = p !== pane; });
+  $(".badge").textContent = "状況";
+  $(".elapsed").textContent = "";
+  $(".title").textContent = "";
+  $(".place").textContent = "";
+  $(".quitting").textContent = "";
+  $(".gone").textContent = "";
+  if (!st) { pane.replaceChildren(el("p", {}, "読んでいます…")); return; }
+  const s = st.summary;
+  const place = view.key === "status" ? null : view.key.slice(7);
+  const group = place && st.groups.find(g => g.place === place);
+  $(".name").textContent = place ? (group ? group.name : place) : "状況";
+  const sig = JSON.stringify([view.key, s && s.t, st.running, st.error, group && [group.last, group.count]]);
+  if (sig === view.statusSig) return;
+  view.statusSig = sig;
+  const head = el("div", { className: "row" },
+                  el("span", { className: "when" }, st.running ? "要約しています（1〜2分）…" : s ? `${hhmm(s.t)} に${s.mode === "tidy" ? "整理" : "要約"}（AI）。次の要約は ${st.next}（新しいやりとりがあれば）` : "まだ要約がありません"),
+                  el("span", { className: "grow" }),
+                  el("button", { type: "button", disabled: st.running, onclick: tidy }, "整理する"));
+  const items = [head, st.error ? el("div", { className: "error" }, st.error) : null];
+  if (!place) {
+    if (s) items.push(el("p", { className: "overall" }, rich(s.overall)));
+    for (const g of st.groups) items.push(projectCard(g.place, summaryOf(g.place), g));
+  } else {
+    items.push(projectCard(place, summaryOf(place), group));
+    items.push(el("div", { className: "h" }, `やりとり（新しい順。ここ${3}日で ${group ? group.count : 0} 回）`));
+    for (const t of group ? group.turns : []) {
+      items.push(el("div", { className: "turn" },
+                    el("div", { className: "t" }, hhmm(t.t) + (t.session ? "  " + t.session : "") + (t.tools ? `  道具 ${t.tools} 回` : "")),
+                    el("div", { className: "you" }, cut(t.prompt, 400)),
+                    t.answer ? el("details", {}, el("summary", {}, cut(t.answer.split("\n").find(l => l.trim()) || "", 160)), el("p", { className: "ai" }, rich(t.answer))) : null,
+                    t.open.length ? el("div", { className: "open" }, "やり残し：", bullets(t.open)) : null));
+    }
+  }
+  pane.replaceChildren(...items.filter(Boolean));
+}
+
+async function tidy() {
+  try {
+    await api("/api/status/run", { mode: "tidy" });
+    await refreshStatus();
+  } catch (e) { showError(e); }
+}
+
+async function refreshStatus() {
+  try {
+    view.status = await api("/api/status");
+    renderStatusBox();
+    if (isStatus()) paintStatus();
+  } catch (e) { document.getElementById("status").textContent = "状況を読めません：" + e.message; }
+}
+
 // ---- 操作 ----
 
 function setupDetail() {
@@ -330,6 +441,10 @@ function setupDetail() {
   detail.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
   $(".open-diff").addEventListener("click", () => current() && openDiff(current()));
   document.querySelector(".node.root").addEventListener("click", () => select("manager"));
+  const slink = document.querySelector("#status-box .slink");
+  slink.dataset.key = "status";
+  slink.addEventListener("click", () => select("status"));
+  document.querySelector("#status-box .tidy").addEventListener("click", tidy);
 
   const start = $(".start");
   start.addEventListener("click", async () => {
@@ -551,4 +666,6 @@ setupDiff();
 setupNew();
 select(view.key);
 refresh();
+refreshStatus();
 setInterval(refresh, 2000);
+setInterval(refreshStatus, 10000);

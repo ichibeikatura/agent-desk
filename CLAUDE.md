@@ -16,6 +16,7 @@ zellij で動く AI エージェントを、ブラウザの1画面（左にツ�
 - 新しいセッションは zellij-send と同じ手順で作る（`desk/launch.py` の先頭のコメント）。`attach --create-background` に変えない
 - 起動直後の画面の見分け（信頼確認か、入力待ちか）は Claude Code の版で文言が変わる。変わったら `launch.TRUST` と `screen_state` とテストを直す
 - まとめ役の決まりは `manager/CLAUDE.md`。まとめ役が書き換えてよいのは `manager/` の中だけ。`desk send` は質問・許可を待っているペインには送らない（`Desk.send` の guard）
+- 状況の要約（`desk/status.py`）だけは裏で AI を動かす（本人が選んだ。1日3回と「整理」）。`claude -p` に道具を渡さない・設定と hook を読ませない（`--tools "" --setting-sources ""`）・ZELLIJ の環境変数を外す（hook がそのペインの記録と取り違える）。要約の材料にない場所は捨てる。回数を増やすときは本人に聞く
 - 変更の確認は読むだけ。git を書き換える操作（add・commit・checkout など）をサーバーに足さない
 
 ## 試す

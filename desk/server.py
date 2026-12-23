@@ -10,7 +10,7 @@ import argparse, json, os, re, secrets, shutil, subprocess, sys, threading, time
 import http.server, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import diff, launch, store
+import diff, launch, status, store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
@@ -76,6 +76,9 @@ class Desk:
         self.titles = {}  # 会話記録 → (更新時刻, 題名)
         self.quits = {}  # セッション → 終える途中の様子 {step, error, end}
         self.quit_lock = threading.Lock()
+        self.journal = status.Journal()
+        self.summary = {"running": False, "error": "", "mode": ""}
+        self.collected = (0, [])  # (集めた時刻, 作業フォルダごと)
 
     # ---- zellij ----
 
@@ -226,7 +229,57 @@ class Desk:
                 if not q["end"] or now - q["end"] < 120}
 
     def busy(self):
-        return any(not q["end"] for q in self.quits.values())
+        return self.summary["running"] or any(not q["end"] for q in self.quits.values())
+
+    # ---- 状況 ----
+
+    def groups(self, fresh=False):
+        if fresh or time.time() - self.collected[0] > 15:
+            with self.reading:
+                self.events.refresh()
+                self.collected = (time.time(), self.journal.collect(self.events.trail))
+        return self.collected[1]
+
+    def status_view(self):
+        groups = []
+        for g in self.groups():
+            turns = [{**t, "answer": t["answer"][:1500]} for t in g["turns"][:15]]
+            groups.append({**g, "turns": turns, "count": len(g["turns"])})
+        return {"groups": groups, "summary": status.latest(), "next": status.next_slot(time.time()), **self.summary}
+
+    def summarize(self, mode="update"):
+        """要約を裏で始める。"""
+        if mode not in status.MODES:
+            raise Problem("要約の種類が違います：%s" % mode)
+        claude = find_command("claude")
+        if not claude:
+            raise Problem("claude が見つかりません")
+        with self.quit_lock:
+            if self.summary["running"]:
+                raise Problem("いま要約しています")
+            self.summary.update(running=True, error="", mode=mode)
+
+        def run():
+            try:
+                status.summarize(self.groups(fresh=True), mode, claude)
+            except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+                self.summary["error"] = str(e)
+            self.summary["running"] = False
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def summary_clock(self):
+        """SLOTS の時刻を過ぎて、新しいやりとりがあれば要約する（サーバーが動いている間だけ）。"""
+        while True:
+            time.sleep(60)
+            try:
+                last = (status.latest() or {}).get("t", 0)
+                groups = self.groups()
+                newest = max([g["last"] for g in groups] or [0])
+                if not self.summary["running"] and status.due(time.time(), last, newest):
+                    self.summarize("update")
+            except Problem as e:
+                self.summary["error"] = str(e)
 
     # ---- 新しいセッション ----
 
@@ -406,6 +459,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 found = store.history(card["transcript"]) if card["transcript"] else {"title": "", "turns": []}
                 found["worklogs"] = store.worklogs(card["cwd"]) if card["cwd"] else []
                 return self.reply(200, found)
+            if url.path == "/api/status":
+                return self.reply(200, self.desk.status_view())
             if url.path == "/api/manager":
                 return self.reply(200, self.desk.manager())
             if url.path == "/api/diff":
@@ -435,6 +490,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif self.path == "/api/new":
                 return self.reply(200, self.desk.new_session(given["cwd"], given.get("name", ""), given.get("agent", "claude"),
                                                              given.get("message", ""), bool(given.get("remote", True))))
+            elif self.path == "/api/status/run":
+                self.desk.summarize(given.get("mode", "tidy"))
             elif self.path == "/api/quit":
                 return self.reply(200, self.desk.quit(given["s"], bool(given.get("log", True))))
             elif self.path == "/api/manager/start":
@@ -454,6 +511,7 @@ def main():
     Handler.desk, Handler.token, Handler.port = Desk(), secrets.token_urlsafe(24), args.port
     server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print("agent-desk: http://localhost:%d/" % args.port, flush=True)
+    threading.Thread(target=Handler.desk.summary_clock, daemon=True).start()
     if args.idle > 0:
         threading.Thread(target=stop_when_idle, args=(server, args.idle), daemon=True).start()
     try:

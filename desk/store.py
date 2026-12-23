@@ -13,6 +13,7 @@ class Events:
     def __init__(self, path=None):
         self.path = path or os.path.join(STATE, "events.jsonl")
         self.offset, self.by_pane = 0, {}
+        self.trail = []  # 状況を作るのに使う、どのセッションがいつどこで動いたか（全部）
 
     def refresh(self):
         try:
@@ -20,7 +21,7 @@ class Events:
         except OSError:
             return
         if size < self.offset:  # 作り直された
-            self.offset, self.by_pane = 0, {}
+            self.offset, self.by_pane, self.trail = 0, {}, []
         with open(self.path, "rb") as f:
             f.seek(self.offset)
             chunk = f.read()
@@ -31,6 +32,8 @@ class Events:
                 e = json.loads(raw)
             except ValueError:
                 continue
+            if e.get("sid") and e.get("cwd"):
+                self.trail.append({"t": e.get("t", 0), "sid": e["sid"], "cwd": e["cwd"], "session": e.get("session", "")})
             key = (e.get("session"), e.get("pane"))
             events = self.by_pane.setdefault(key, [])
             if e.get("event") == "SessionStart":
@@ -141,7 +144,7 @@ def is_prompt(entry):
     """人（または別のセッション）が送った文か。道具の結果や、裏で足された文は除く。"""
     message = entry.get("message") or {}
     content = message.get("content")
-    if entry.get("isMeta") or entry.get("isSidechain"):
+    if entry.get("isMeta") or entry.get("isSidechain") or entry.get("isCompactSummary") or entry.get("isVisibleInTranscriptOnly"):
         return False
     if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
         return False

@@ -134,3 +134,33 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 #new input:not([type]), #new select { font: inherit; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
 #new .result { font-size: 12px; color: var(--sub); }
 .ai code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--bg); padding: 0 3px; border-radius: 3px; }
+
+/* 状況 */
+#status-box { border-bottom: 1px solid var(--line); padding: 6px 6px 8px; max-height: 45%; display: flex; flex-direction: column; min-height: 0; }
+#status-box .shead { display: flex; align-items: baseline; gap: 6px; padding: 2px 8px 4px; }
+#status-box .slink { cursor: pointer; font-size: 15px; }
+#status-box .when { color: var(--sub); font-size: 11px; }
+#status-box .tidy { font-size: 12px; padding: 1px 8px; }
+#status-box .projects { overflow: auto; }
+.project { display: grid; grid-template-columns: 1fr auto auto; column-gap: 6px; align-items: baseline; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+.project:hover, .project.selected, .slink.selected { background: var(--card); }
+.project .label { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project .left { font-size: 11px; color: var(--asking); }
+.project .line2 { grid-column: 1 / 4; color: var(--sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#detail.statusmode .tabs, #detail.statusmode .open-diff, #detail.statusmode .start, #detail.statusmode .quit, #detail.statusmode .sub,
+#detail.statusmode .now, #detail.statusmode .ask, #detail.statusmode .keys, #detail.statusmode .quick, #detail.statusmode .reply,
+#detail.statusmode .quitbar { display: none !important; }
+#detail.statusmode .badge { background: var(--ink); color: var(--card); }
+.pane.status { display: flex; flex-direction: column; gap: 12px; }
+.pane.status .when { color: var(--sub); font-size: 12px; }
+.pane.status .overall { font-size: 15px; margin: 0; padding: 8px 10px; background: var(--bg); border-radius: 6px; }
+.pcard { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.pcard .phead { display: flex; gap: 10px; align-items: baseline; }
+.pcard .phead a { font-weight: 600; font-size: 15px; color: var(--ink); }
+.pcard p { margin: 6px 0; }
+.pane.status .h { font-size: 12px; color: var(--sub); margin-top: 4px; }
+.pane.status ul { margin: 2px 0 4px; padding-left: 20px; }
+.pane.status ul.next li::marker { color: var(--asking); }
+.pane.status ul.done { color: var(--sub); }
+.pane.status .turn { border-top: 1px solid var(--line); padding-top: 6px; }
+.pane.status .open { font-size: 12px; color: var(--asking); }
