@@ -184,3 +184,6 @@ table.list td { border-bottom: 1px solid var(--line); padding: 4px 8px; vertical
 .pane.status .h a { color: var(--ink); font-weight: 600; font-size: 14px; }
 table.list th, table.list td { white-space: nowrap; }
 table.list td:last-child { white-space: normal; width: 100%; }
+#detail.talkmode .badge { background: var(--ink); color: var(--card); }
+/* .error はエラー文の欄の印でもあるので、状態が「エラー」の行や右の表示には字の色と大きさをかけない */
+.node.error, #detail.error { color: inherit; font-size: inherit; }

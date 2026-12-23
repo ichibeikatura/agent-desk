@@ -1,4 +1,4 @@
-// agent-desk の画面。左にまとめ役と各エージェントのツリー、右に選んだものを大きく出す。
+// agent-desk の画面。左に「いま動いているもの」（裏でまとめ役が答える）と各エージェントのツリー、右に選んだものを大きく出す。
 // 2秒ごとに取り直し、要素は作り直さずに中身だけ書き換える（書きかけの返事を消さないため）。
 "use strict";
 
@@ -152,18 +152,26 @@ function renderTree(list) {
   paintManagerRoot(list);
 }
 
-// まとめ役の見出し：全体像と同じく、概要（最後の返事）を3行まで
+// 「いま動いているもの」の見出し：エージェント全体の様子（右の会話の相手＝まとめ役の状態は、答えている間だけ出す）
 function paintManagerRoot(list) {
   const m = view.manager, card = m.card;
   const root = document.querySelector("#sec-manager .root");
-  root.className = "node root " + (card ? card.state : "off") + (view.key === "manager" ? " selected" : "");
-  root.querySelector(".elapsed").textContent = card ? LABEL[card.state] + " " + elapsed(card.since) : view.loaded ? "止まっている" : "";
+  const top = list.map(c => c.state).sort((x, y) => (ORDER[x] ?? 5) - (ORDER[y] ?? 5))[0];
+  root.className = "node root " + (top || "off") + (view.key === "manager" ? " selected" : "");
+  root.querySelector(".elapsed").textContent = card && card.state === "working" ? "答えています" : view.loaded ? `${list.length} 件` : "";
+  const where = (c) => c.session + (c.root ? "（" + c.root.split("/").pop() + "）" : "");
+  const parts = [];
+  const waiting = list.filter(c => ORDER[c.state] === 0), working = list.filter(c => c.state === "working");
+  const failed = list.filter(c => c.state === "error");
+  const done = list.filter(c => !waiting.includes(c) && !working.includes(c) && !failed.includes(c));
+  if (waiting.length) parts.push("返事待ち：" + waiting.map(where).join("、"));
+  if (failed.length) parts.push("エラー：" + failed.map(where).join("、"));
+  if (working.length) parts.push("作業中：" + working.map(c => where(c) + (c.title ? " " + cut(c.title, 24) : "")).join("、"));
+  if (done.length) parts.push("手が空いている：" + done.map(c => c.session).join("、"));
+  root.querySelector(".line2").textContent = !view.loaded ? "" : list.length ? parts.join("。") : "動いているエージェントはありません";
   const last = m.turns.length ? m.turns[m.turns.length - 1] : null;
-  root.querySelector(".line2").textContent = !m.running ? "止まっています。押すと右で起動できます"
-    : card && card.state === "working" ? (card.doing || "考えています…") : last ? (last.answer || last.prompt).replace(/\*\*|`/g, "") : "まだ何も頼んでいません";
-  const working = list.filter(c => c.state === "working").length, waiting = list.filter(c => ORDER[c.state] === 0).length;
-  const when = last && last.t ? new Date(last.t).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) + " の返事・" : "";
-  root.querySelector(".when").textContent = `${when}エージェント ${list.length}（作業中 ${working}・返事待ち ${waiting}）`;
+  const when = last && last.t ? new Date(last.t).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) : "";
+  root.querySelector(".when").textContent = !m.running ? "押すと右で話せます（会話の相手は止まっています）" : when ? `会話：${when} に最後の答え` : "押すと右で話せます";
 }
 
 // ---- 右の表示 ----
@@ -211,11 +219,12 @@ function paintDetail() {
   const card = current(), manager = isManager();
   const session = manager ? "desk-manager" : view.key.split(" ")[0];
   const quit = view.quits[session];
-  detail.className = card ? card.state : "off";
+  detail.className = manager ? (card && card.state === "working" ? "working" : "talkmode") : card ? card.state : "off";
   detail.querySelector(".pane.status").hidden = true;
-  $(".badge").textContent = card ? LABEL[card.state] || card.state : !view.loaded ? "読んでいます" : manager ? "止まっている" : "なし";
-  $(".name").textContent = manager ? "まとめ役" : view.key.replace(" terminal_1", "").replace(" terminal_", " #");
-  $(".elapsed").textContent = card ? elapsed(card.since) : "";
+  $(".badge").textContent = manager ? (card && card.state === "working" ? "答えています" : "会話")
+    : card ? LABEL[card.state] || card.state : !view.loaded ? "読んでいます" : "なし";
+  $(".name").textContent = manager ? "いま動いているもの" : view.key.replace(" terminal_1", "").replace(" terminal_", " #");
+  $(".elapsed").textContent = card && !manager ? elapsed(card.since) : "";
   $(".title").textContent = card && !manager ? card.title : "";
   $(".place").textContent = card && !manager ? card.place + (card.agent !== "claude" ? "（" + card.agent + "）" : "") + (card.source === "none" ? "  記録なし" : "") : "";
   $(".now").textContent = card && card.state === "working" ? (card.doing || card.summary || "") :
@@ -224,7 +233,7 @@ function paintDetail() {
   $(".start").hidden = !manager || view.manager.running || !view.loaded;
   $(".quit").hidden = !card || (quit && !quit.end);
   $(".quick").hidden = !manager;
-  $(".reply textarea").placeholder = manager ? "まとめ役に話す（⌘Enter で送る）" : "返事（⌘Enter で送る）";
+  $(".reply textarea").placeholder = manager ? "ここに話すと、全体を見て答えます（⌘Enter で送る）" : "返事（⌘Enter で送る）";
   detail.querySelectorAll(".reply button, .quick button, .keys button").forEach(b => { b.disabled = !card; });
   $(".quitting").textContent = !quit ? "" : quit.error ? `終えられませんでした：${quit.error}` : quit.step;
   $(".quitting").classList.toggle("failed", !!(quit && quit.error));
@@ -619,7 +628,7 @@ function setupDetail() {
       if (r.state === "trust") { showError("フォルダの信頼確認が出ています。画面の下の ↓ で「Yes」を選んで Enter を押してください。"); setTab("screen"); }
     } catch (e) { showError(e); }
     start.disabled = false;
-    start.textContent = "まとめ役を起動";
+    start.textContent = "会話を始める";
     refresh();
   });
 
@@ -629,7 +638,7 @@ function setupDetail() {
     if (!card) return;
     const manager = isManager();
     bar.querySelector(".text").textContent = manager
-      ? "まとめ役を終えます。/exit で閉じて、zellij のセッションを消します。"
+      ? "会話の相手（裏で動いている Claude Code）を終えます。/exit で閉じて、zellij のセッションを消します。次に話すときは「会話を始める」で起動し直します。"
       : `${card.session} を終えます。「作業ログを書かせてから」は、${card.place}/.zellij-send/worklog-日付.md に作業ログを書かせ、書き終えたら /exit で閉じて zellij のセッションを消します（zellij-send の Q と同じ）。「すぐ終える」はログを書かせずに閉じます。`;
     bar.querySelector(".log").hidden = manager;
     bar.dataset.key = view.key;

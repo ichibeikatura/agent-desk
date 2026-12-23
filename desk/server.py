@@ -155,7 +155,7 @@ class Desk:
             plan, skip = None, ""
             if log:
                 if session == MANAGER or not cards:
-                    skip = "エージェントが動いていないので" if not cards else "まとめ役なので"
+                    skip = "エージェントが動いていないので" if not cards else "会話の相手なので"
                 elif len(cards) > 1:
                     raise Problem("エージェントが2つ以上あるセッションです。「すぐ終える」で閉じてください")
                 elif cards[0]["state"] in ("working", "asking", "permission"):
@@ -354,13 +354,13 @@ class Desk:
             return {"running": False, "turns": []}
         card = next((c for c in self.cards(include_manager=True) if c["session"] == MANAGER), None)
         if not card:
-            return {"running": False, "turns": [], "error": "まとめ役のセッションはあるが、Claude Code が動いていません"}
+            return {"running": False, "turns": [], "error": "会話の相手のセッションはあるが、Claude Code が動いていません"}
         turns = store.history(card["transcript"], limit=30)["turns"] if card["transcript"] else []
         return {"running": True, "card": card, "turns": list(reversed(turns))}
 
     def start_manager(self):
         if MANAGER in self.sessions():
-            raise Problem("まとめ役はもう動いています")
+            raise Problem("会話の相手はもう動いています")
         return self.new_session(MANAGER_HOME, MANAGER, "claude", remote=True)
 
     # ---- カード ----
