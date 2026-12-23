@@ -136,11 +136,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 .ai code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--bg); padding: 0 3px; border-radius: 3px; }
 
 /* 状況 */
-#status-box { border-bottom: 1px solid var(--line); padding: 6px 6px 8px; max-height: 45%; display: flex; flex-direction: column; min-height: 0; }
-#status-box .shead { display: flex; align-items: baseline; gap: 6px; padding: 2px 8px 4px; }
-#status-box .slink { cursor: pointer; font-size: 15px; }
-#status-box .when { color: var(--sub); font-size: 11px; }
-#status-box .tidy { font-size: 12px; padding: 1px 8px; }
+#status-box { border-top: 1px solid var(--line); padding: 6px 6px 8px; max-height: 50%; display: flex; flex-direction: column; min-height: 0; flex: none; }
+#status-box.folded .projects { display: none; }
+#status-box .fold { border: 0; background: none; padding: 0 2px; font-size: 12px; color: var(--sub); width: 16px; }
+#status-box .shead { display: flex; align-items: baseline; gap: 6px; padding: 2px 8px 4px 2px; }
+#status-box .slink { cursor: pointer; font-size: 15px; white-space: nowrap; }
+#status-box .when { color: var(--sub); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#status-box .tidy { font-size: 12px; padding: 1px 8px; white-space: nowrap; flex: none; }
 #status-box .projects { overflow: auto; }
 .project { display: grid; grid-template-columns: 1fr auto auto; column-gap: 6px; align-items: baseline; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
 .project:hover, .project.selected, .slink.selected { background: var(--card); }

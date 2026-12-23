@@ -334,7 +334,8 @@ function renderStatusBox() {
   if (!st) return;
   const s = st.summary;
   box.querySelector(".when").textContent = st.running ? (st.mode === "tidy" ? "整理しています…" : "要約しています…")
-    : s ? `${hhmm(s.t)} の要約・次は ${st.next}` : `まだ要約がありません・次は ${st.next}`;
+    : s ? `${hhmm(s.t)} の要約` : "まだ要約がありません";
+  box.querySelector(".when").title = `次の要約は ${st.next}（新しいやりとりがあれば）`;
   box.querySelector(".tidy").disabled = st.running;
   const list = box.querySelector(".projects");
   const sig = JSON.stringify([s && s.t, st.groups.map(g => [g.place, g.last, g.open.length])]);
@@ -445,6 +446,15 @@ function setupDetail() {
   slink.dataset.key = "status";
   slink.addEventListener("click", () => select("status"));
   document.querySelector("#status-box .tidy").addEventListener("click", tidy);
+  // 状況の欄は畳める（畳んだかどうかはこのブラウザに覚えておく）
+  const box = document.getElementById("status-box"), fold = box.querySelector(".fold");
+  const setFold = (folded) => {
+    box.classList.toggle("folded", folded);
+    fold.textContent = folded ? "▸" : "▾";
+    localStorage.setItem("statusFolded", folded ? "1" : "");
+  };
+  setFold(!!localStorage.getItem("statusFolded"));
+  fold.addEventListener("click", () => setFold(!box.classList.contains("folded")));
 
   const start = $(".start");
   start.addEventListener("click", async () => {

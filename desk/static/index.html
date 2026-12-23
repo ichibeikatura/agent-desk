@@ -17,21 +17,22 @@
       <span class="grow"></span>
       <button id="notify" type="button" hidden title="画面を見ていないときに、質問・許可待ち・終わったを知らせる">通知</button>
     </div>
-    <div id="status-box">
-      <div class="shead">
-        <b class="slink">状況</b>
-        <span class="when"></span>
-        <span class="grow"></span>
-        <button type="button" class="tidy" title="今の記録から状況を書き直させる（AI、1分ほど）">整理</button>
-      </div>
-      <div class="projects"></div>
-    </div>
     <div id="tree">
       <div class="node root" data-key="manager">
         <span class="dot"></span><span class="label">まとめ役</span><span class="elapsed"></span>
         <div class="line2"></div>
       </div>
       <div class="children" id="agents"></div>
+    </div>
+    <div id="status-box">
+      <div class="shead">
+        <button type="button" class="fold" title="畳む・開く">▾</button>
+        <b class="slink">状況</b>
+        <span class="when"></span>
+        <span class="grow"></span>
+        <button type="button" class="tidy" title="今の記録から状況を書き直させる（AI、1分ほど）">整理</button>
+      </div>
+      <div class="projects"></div>
     </div>
     <div class="side-foot">
       <button id="open-new" type="button">＋ 新しい作業</button>
