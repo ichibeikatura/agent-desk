@@ -386,9 +386,10 @@ class Desk:
                 continue
             for p in panes:
                 card = store.state_of(self.events.of(session, p["pane"]), p["program"])
+                work = card["cwd"]  # hook の記録の cwd：いま実際に触っているところ
                 cwd = p["cwd"] or card["cwd"]  # 起動したフォルダ（hook の cwd は作業中に移ることがある）
                 transcript = card["transcript"] or (store.guess_transcript(cwd) if p["agent"] == "claude" else "")
-                card.update(session=session, pane=p["pane"], agent=p["agent"], cwd=cwd, transcript=transcript,
+                card.update(session=session, pane=p["pane"], agent=p["agent"], cwd=cwd, work=work or cwd, transcript=transcript,
                             guessed=not card["transcript"] and bool(transcript),
                             summary=(p["program"] or {}).get("msg") or "", title=self.title(transcript) if transcript else "")
                 cards.append(card)
@@ -450,6 +451,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 cards = self.desk.cards()
                 for c in cards:
                     c["place"] = short(c["cwd"])
+                    c["root"] = short(status.root_of(c["work"]) or status.root_of(c["cwd"]) or c["cwd"])  # 状況の作業フォルダと突き合わせる
                 return self.reply(200, {"cards": cards, "quits": self.desk.quit_report(), "now": time.time()})
             if url.path == "/api/screen":
                 screen = self.desk.screen(q["s"], q["p"], min(int(q.get("n") or 60), 400))

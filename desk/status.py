@@ -16,6 +16,7 @@ DAYS = 3  # 何日前まで集めるか
 SLOTS = (9, 13, 18)  # 要約する時刻（この時刻を過ぎて最初の機会に）
 MODEL = "haiku"
 KEEP = 60  # 残しておく要約の数
+IDLE_GAP = 600  # 記録の行の間がこれ（秒）より空いたら、本人の返事や許可を待っていたとみなして数えない
 SKIP = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "manager")]  # まとめ役の会話は数えない
 OPEN_HEAD = re.compile(r"(未確認|未解決|やり残し|残っている|残り|次にやる|これから|TODO|気をつける)")
 PATHISH = re.compile(r"(?:^|\s)cd\s+((?:~|/)[^\s;&|]+)")
@@ -98,10 +99,20 @@ def turns_of(entries, turns=None):
     turns = [] if turns is None else turns
     for e in entries:
         kind = e.get("type")
-        if kind == "user" and store.is_prompt(e):
+        asked = kind == "user" and store.is_prompt(e)
+        # 返事を作っている間の api-request などの行も、動いていた印に数える。
+        # 次に頼んだ行までの間は本人の時間なので足さない（会話の要約の行も）
+        if turns and e.get("timestamp") and not asked and not e.get("isCompactSummary"):
+            # AI が動いていた時間：行と行の間を足す。長く空いたところは待っていた時間なので足さない
+            at = stamp(e["timestamp"])
+            gap = at - turns[-1]["seen"]
+            if 0 < gap <= IDLE_GAP:
+                turns[-1]["busy"] += gap
+            turns[-1]["seen"] = max(turns[-1]["seen"], at)
+        if asked:
             text = clean("\n".join(store.texts(e["message"].get("content"))))
             if text:
-                turns.append({"t": e.get("timestamp", ""), "prompt": text, "answer": "", "tools": 0, "paths": [],
+                turns.append({"t": e.get("timestamp", ""), "seen": stamp(e.get("timestamp", "")), "busy": 0, "prompt": text, "answer": "", "tools": 0, "paths": [],
                               "cwd": e.get("cwd") or "", "sid": e.get("sessionId") or ""})
         elif kind == "assistant" and turns and not e.get("isSidechain"):
             for block in (e.get("message") or {}).get("content") or []:
@@ -174,6 +185,7 @@ class Journal:
             if e.get("sid") and e.get("cwd"):
                 hook[e["sid"]].append((e.get("t", 0), e["cwd"], e.get("session", "")))
         groups = {}
+        midnight = datetime.datetime.combine(datetime.date.fromtimestamp(now), datetime.time()).timestamp()
         for path in self.transcripts(since):
             turns = self.turns(path)
             before = None  # 直前のターンの作業フォルダ
@@ -191,10 +203,14 @@ class Journal:
                     continue
                 name = next((s for (_, _, s) in hook.get(t["sid"], []) if s), "")
                 g = groups.setdefault(root, {"root": root, "place": short(root), "name": os.path.basename(root) or "ホーム",
-                                             "last": 0, "turns": []})
+                                             "last": 0, "turns": [], "today": 0, "total": 0})
+                spent = t["busy"]
                 g["turns"].append({"t": at, "session": name, "prompt": t["prompt"][:1500], "answer": t["answer"][:4000],
-                                   "tools": t["tools"], "open": open_items(t["answer"])})
-                g["last"] = max(g["last"], at)
+                                   "tools": t["tools"], "open": open_items(t["answer"]), "spent": spent})
+                g["last"] = max(g["last"], at, t["seen"])
+                g["total"] += spent
+                if at >= midnight:
+                    g["today"] += spent
         result = sorted(groups.values(), key=lambda g: -g["last"])
         for g in result:
             g["turns"].sort(key=lambda t: -t["t"])
@@ -208,7 +224,7 @@ class Journal:
 SCHEMA = {
     "type": "object",
     "properties": {
-        "overall": {"type": "string", "description": "全体で今なにが動いていて、次に手を付けるとよいのは何か（2〜4文）"},
+        "overall": {"type": "string", "description": "全体像（2〜4文）：今いちばん力を入れていること、並行して動いているもの、本人の判断を待っているもの"},
         "projects": {"type": "array", "items": {
             "type": "object",
             "properties": {
@@ -224,7 +240,8 @@ SCHEMA = {
 
 PROMPT = """あなたは、AI に並行して作業させている人のための「状況」を書く係です。
 下の材料は、作業フォルダごとの最近のやりとり（頼んだこと・AI の最後の返事・返事から抜き出したやり残し）です。新しい順に並んでいます。
-これを読み、作業フォルダごとに今の状況、やり残し、最近終わったことを書いてください。
+これを読み、全体像と、作業フォルダごとの今の状況、やり残し、最近終わったことを書いてください。
+「使った時間」は、AI がその作業フォルダのやりとりで動いていた時間です。全体像では、時間の多いものを「今いちばん力を入れていること」として先に書き、ほかに並行しているものにも触れてください。
 
 書き方：
 - 日本語。短い文で、主語を補い、専門用語は避ける。です・ます調
@@ -246,7 +263,7 @@ LIMIT = 70000  # 材料の上限（文字）
 def material(groups, since=0):
     parts, size = [], 0
     for g in groups:
-        lines = ["## 場所：%s" % g["place"]]
+        lines = ["## 場所：%s（使った時間：今日 %s、ここ%d日で %s）" % (g["place"], span(g["today"]), DAYS, span(g["total"]))]
         if g["logs"]:
             lines.append("作業ログ：%s" % "、".join(g["logs"]))
         for t in g["turns"][:12]:
@@ -262,6 +279,11 @@ def material(groups, since=0):
         parts.append(text)
         size += len(text)
     return "\n\n".join(parts)
+
+
+def span(seconds):
+    m = int(seconds // 60)
+    return "%d時間%d分" % (m // 60, m % 60) if m >= 60 else "%d分" % m
 
 
 def latest():

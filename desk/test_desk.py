@@ -317,7 +317,7 @@ class StatusTest(unittest.TestCase):
             lines = [
                 {"type": "user", "timestamp": iso(now - 9 * 86400), "cwd": home, "sessionId": "s1", "message": {"content": "昔"}},
                 {"type": "user", "timestamp": iso(now - 600), "cwd": home, "sessionId": "s1", "message": {"content": "直して"}},
-                {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": repo + "/a.py"}},
+                {"type": "assistant", "timestamp": iso(now - 540), "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": repo + "/a.py"}},
                                                               {"type": "text", "text": "直しました。\n\n**未確認の点**\n- 実機"}]}},
                 {"type": "user", "timestamp": iso(now - 300), "cwd": home, "sessionId": "s1", "message": {"content": "1で"}},
                 {"type": "user", "timestamp": iso(now - 200), "isCompactSummary": True, "message": {"content": "要約"}},
@@ -330,12 +330,13 @@ class StatusTest(unittest.TestCase):
             self.assertEqual([t["prompt"] for t in groups[0]["turns"]], ["1で", "直して"])
             self.assertEqual(groups[0]["open"], ["実機"])
             self.assertEqual(groups[0]["turns"][0]["session"], "w00")
+            self.assertEqual(round(groups[0]["total"]), 60)  # 頼んでから返事の行までの1分だけ。次に頼むまでの間は本人の時間
             with open(os.path.join(projects, "s1.jsonl"), "a") as f:  # 増えた分だけ読む
                 f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "はい"}]}}) + "\n")
             self.assertEqual(j.collect([], now=now)[0]["turns"][0]["answer"], "はい")
 
     def test_summarize(self):
-        groups = [{"place": "~/repo", "name": "repo", "logs": [], "last": 0,
+        groups = [{"place": "~/repo", "name": "repo", "logs": [], "last": 0, "today": 600, "total": 4000,
                    "turns": [{"t": time.time(), "session": "w00", "prompt": "直して", "answer": "直しました", "open": ["実機"]}]}]
         reply = {"is_error": False, "structured_output": {"overall": "全体", "projects": [
             {"place": "~/repo", "now": "直した", "next": ["実機"], "done": []},
@@ -349,6 +350,7 @@ class StatusTest(unittest.TestCase):
         self.assertIn("--no-session-persistence", words)
         self.assertEqual(words[words.index("--tools") + 1], "")
         self.assertIn("直して", given["input"])
+        self.assertIn("今日 10分、ここ3日で 1時間6分", given["input"])
         self.assertFalse(any(k.startswith("ZELLIJ") for k in given["env"]))
         run.return_value = mock.Mock(stdout="", stderr="ログインしていません")
         with tempfile.TemporaryDirectory() as d, mock.patch.object(status, "DIR", d), self.assertRaises(RuntimeError):

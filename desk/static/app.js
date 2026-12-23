@@ -172,7 +172,7 @@ function select(key, tab) {
     history.replaceState(null, "", "#" + encodeURIComponent(key));
   }
   setTab(tab || view.tab || tabsFor()[0]);
-  document.querySelectorAll(".node, .project, .slink").forEach(n => n.classList.toggle("selected", n.dataset.key === key));
+  document.querySelectorAll(".node").forEach(n => n.classList.toggle("selected", n.dataset.key === key));
   paintDetail();
 }
 
@@ -328,26 +328,61 @@ function summaryOf(place) {
   return s ? (s.projects || []).find(p => p.place === place) : null;
 }
 
+// 作業フォルダで今動いているエージェントの、いちばん目を引く状態
+function liveState(place) {
+  const states = [...view.cards.values()].filter(c => c.root === place).map(c => c.state);
+  return states.sort((x, y) => (ORDER[x] ?? 5) - (ORDER[y] ?? 5))[0] || "";
+}
+
+function span(seconds) {
+  const m = Math.floor(seconds / 60);
+  return m >= 60 ? `${Math.floor(m / 60)}時間${m % 60}分` : `${m}分`;
+}
+
+// 今日いちばん時間を使ったものから並べる（今日使っていないものは、最後に動いた順）
+function byFocus(groups) {
+  return groups.slice().sort((a, b) => (b.today - a.today) || (b.last - a.last));
+}
+
+function focusLine(st) {
+  const today = byFocus(st.groups).filter(g => g.today >= 60);
+  if (!today.length) return "今日はまだ AI が動いていません";
+  const rest = today.slice(1, 4).map(g => g.name).join("、");
+  return `いちばんは ${today[0].name}（${span(today[0].today)}）` + (rest ? `。ほかに ${rest}` : "");
+}
+
 function renderStatusBox() {
   const st = view.status;
   const box = document.getElementById("status-box");
   if (!st) return;
   const s = st.summary;
-  box.querySelector(".when").textContent = st.running ? (st.mode === "tidy" ? "整理しています…" : "要約しています…")
-    : s ? `${hhmm(s.t)} の要約` : "まだ要約がありません";
-  box.querySelector(".when").title = `次の要約は ${st.next}（新しいやりとりがあれば）`;
-  box.querySelector(".tidy").disabled = st.running;
+  const root = box.querySelector(".overview");
+  const total = st.groups.reduce((n, g) => n + g.today, 0);
+  root.querySelector(".elapsed").textContent = total >= 60 ? "今日 " + span(total) : "";
+  root.querySelector(".line2").textContent = s ? s.overall : focusLine(st);
+  root.querySelector(".line2").title = focusLine(st);
+  root.querySelector(".when").textContent = st.running ? (st.mode === "tidy" ? "整理しています…" : "要約しています…")
+    : (s ? `${hhmm(s.t)} の要約` : "まだ要約がありません") + "・" + focusLine(st);
+  root.querySelector(".when").title = `次の要約は ${st.next}（新しいやりとりがあれば）`;
+  root.querySelector(".tidy").disabled = st.running;
+  root.classList.toggle("selected", view.key === "status");
   const list = box.querySelector(".projects");
-  const sig = JSON.stringify([s && s.t, st.groups.map(g => [g.place, g.last, g.open.length])]);
+  const groups = byFocus(st.groups).slice(0, 12);
+  const most = Math.max(60, ...groups.map(g => g.today));
+  const sig = JSON.stringify([s && s.t, view.key, groups.map(g => [g.place, g.last, g.today, g.open.length, liveState(g.place)])]);
   if (list.dataset.sig === sig) return;
   list.dataset.sig = sig;
-  list.replaceChildren(...st.groups.slice(0, 12).map(g => {
+  list.replaceChildren(...groups.map(g => {
     const sum = summaryOf(g.place);
     const left = sum ? sum.next.length : g.open.length;
-    const row = el("div", { className: "project", onclick: () => select("status:" + g.place) },
-                   el("span", { className: "label" }, g.name), el("span", { className: "elapsed" }, elapsed(g.last)),
-                   left ? el("span", { className: "left", title: "やり残し" }, "残り" + left) : el("span"),
-                   el("div", { className: "line2" }, cut(sum ? sum.now : g.turns[0] && g.turns[0].prompt, 90)));
+    const state = liveState(g.place);
+    const row = el("div", { className: "node project " + (state || "off"), onclick: () => select("status:" + g.place) },
+                   el("span", { className: "dot", title: state ? "ここで動いているエージェント：" + LABEL[state] : "動いているエージェントはなし" }),
+                   el("span", { className: "label" }, g.name, left ? el("small", { className: "left", title: "やり残し" }, " 残り" + left) : null),
+                   el("span", { className: "elapsed" }, g.today >= 60 ? span(g.today) : elapsed(g.last) + "前"),
+                   el("div", { className: "line2" }, cut(sum ? sum.now : g.turns[0] && g.turns[0].prompt, 90)),
+                   el("div", { className: "bar" }, el("i")));
+    row.querySelector(".bar i").style.width = Math.round(100 * g.today / most) + "%";
     row.dataset.key = "status:" + g.place;
     row.classList.toggle("selected", row.dataset.key === view.key);
     return row;
@@ -393,7 +428,15 @@ function paintStatus() {
   const items = [head, st.error ? el("div", { className: "error" }, st.error) : null];
   if (!place) {
     if (s) items.push(el("p", { className: "overall" }, rich(s.overall)));
-    for (const g of st.groups) items.push(projectCard(g.place, summaryOf(g.place), g));
+    const groups = byFocus(st.groups);
+    const most = Math.max(60, ...groups.map(g => g.total));
+    items.push(el("div", { className: "h" }, `AI が動いた時間（今日／ここ3日）`),
+               el("div", { className: "spent" }, ...groups.map(g => el("div", { className: "srow" },
+                 el("span", {}, g.name),
+                 el("span", { className: "sbar" }, el("i", { className: "total", style: `width:${Math.round(100 * g.total / most)}%` }),
+                    el("i", { className: "today", style: `width:${Math.round(100 * g.today / most)}%` })),
+                 el("span", { className: "elapsed" }, `${span(g.today)}／${span(g.total)}`)))));
+    for (const g of groups) items.push(projectCard(g.place, summaryOf(g.place), g));
   } else {
     items.push(projectCard(place, summaryOf(place), group));
     items.push(el("div", { className: "h" }, `やりとり（新しい順。ここ${3}日で ${group ? group.count : 0} 回）`));
@@ -442,9 +485,7 @@ function setupDetail() {
   detail.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
   $(".open-diff").addEventListener("click", () => current() && openDiff(current()));
   document.querySelector(".node.root").addEventListener("click", () => select("manager"));
-  const slink = document.querySelector("#status-box .slink");
-  slink.dataset.key = "status";
-  slink.addEventListener("click", () => select("status"));
+  document.querySelector("#status-box .overview").addEventListener("click", (e) => { if (!e.target.closest("button")) select("status"); });
   document.querySelector("#status-box .tidy").addEventListener("click", tidy);
   // 状況の欄は畳める（畳んだかどうかはこのブラウザに覚えておく）
   const box = document.getElementById("status-box"), fold = box.querySelector(".fold");
@@ -653,6 +694,7 @@ async function refresh() {
       if (old && old.state !== card.state && ["asking", "permission", "done"].includes(card.state)) notify(card);
     }
     renderTree(list);
+    renderStatusBox();
     paintDetail();
     loadScreen();
     const waiting = list.filter(c => ORDER[c.state] === 0).length;
