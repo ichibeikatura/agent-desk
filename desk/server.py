@@ -10,11 +10,15 @@ import argparse, json, os, re, secrets, shutil, subprocess, sys, threading, time
 import http.server, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import store
+import diff, launch, store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 AGENTS = ("claude", "codex", "agy")
+MANAGER = "desk-manager"  # まとめ役のセッション（カードには出さず、会話欄に出す）
+MANAGER_HOME = os.path.join(os.path.dirname(HERE), "manager")
+HOME = os.path.expanduser("~")
+SEARCH = [os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
 ENTER_DELAY = 0.3  # 貼り付けのあと Enter まで待つ（zellij-send の実測。早いと Claude Code が Enter を捨てる）
 KEYS = {"enter": [13], "esc": [27], "tab": [9], "space": [32], "up": [27, 91, 65], "down": [27, 91, 66],
         **{str(n): [48 + n] for n in range(1, 10)}}
@@ -24,11 +28,18 @@ class Problem(Exception):
     pass
 
 
-def zellij_path():
-    for path in (shutil.which("zellij"), "/opt/homebrew/bin/zellij", "/usr/local/bin/zellij"):
+def find_command(name):
+    for path in [shutil.which(name)] + [os.path.join(d, name) for d in SEARCH]:
         if path and os.access(path, os.X_OK):
             return path
-    raise Problem("zellij が見つかりません")
+    return None
+
+
+def zellij_path():
+    path = find_command("zellij")
+    if not path:
+        raise Problem("zellij が見つかりません")
+    return path
 
 
 def zellij(*args, timeout=5):
@@ -86,10 +97,13 @@ class Desk:
             lines.pop()
         return "\n".join(lines[-60:])
 
-    def send(self, session, pane, text):
+    def send(self, session, pane, text, guard=False):
+        """本文を打ち込む。guard なら、質問や許可を待っているペインには送らない（まとめ役から送るとき）。"""
         if not text.strip():
             raise Problem("文が空です")
         self.check(session, pane)
+        if guard and self.find(session, pane)["state"] in ("asking", "permission"):
+            raise Problem("%s は質問か許可の返事を待っています。画面のボタンで本人が答えてください" % session)
         with self.lock:
             zellij("--session", session, "action", "paste", "--pane-id", pane, "--", text)
             time.sleep(ENTER_DELAY)
@@ -102,6 +116,87 @@ class Desk:
         with self.lock:
             zellij("--session", session, "action", "write", "--pane-id", pane, "--", *map(str, KEYS[name]))
 
+    # ---- 新しいセッション ----
+
+    def agents(self):
+        return [a for a in AGENTS if find_command(a)]
+
+    def folders(self):
+        """新しい作業のフォルダの候補：~/Documents/github の下と、今のカードの作業フォルダ。"""
+        found = []
+        base = os.path.join(HOME, "Documents", "github")
+        try:
+            found = sorted(os.path.join(base, n) for n in os.listdir(base)
+                           if not n.startswith(".") and os.path.isdir(os.path.join(base, n)))
+        except OSError:
+            pass
+        for card in self.cards():
+            if card["cwd"] and card["cwd"] not in found:
+                found.append(card["cwd"])
+        return found
+
+    def free_name(self, cwd):
+        stem = re.sub(r"[^A-Za-z0-9_-]", "", os.path.basename(cwd.rstrip("/"))) or "work"
+        taken = set(self.sessions())
+        n = 0
+        while "%s%02d" % (stem, n) in taken:
+            n += 1
+        return "%s%02d" % (stem[:36], n)
+
+    def new_session(self, cwd, name, agent, message="", remote=True, wait=20):
+        """セッションを作ってエージェントを起動する。入力を待つ画面になったら message を送る。"""
+        cwd = os.path.realpath(os.path.expanduser(cwd))
+        if not os.path.isdir(cwd) or not (cwd + os.sep).startswith(HOME + os.sep):
+            raise Problem("ホームの下にあるフォルダを選んでください：%s" % cwd)
+        name = name or self.free_name(cwd)
+        if not launch.NAME.match(name):
+            raise Problem("セッションの名前は英数字と - _ で40字までにしてください")
+        if name in self.sessions():
+            raise Problem("%s というセッションはもうあります" % name)
+        path = find_command(agent) if agent in AGENTS else None
+        if not path:
+            raise Problem("%s が見つかりません" % agent)
+        with self.lock:
+            if not launch.create_session(zellij_path(), name) or name not in self.sessions():
+                raise Problem("zellij のセッションを作れませんでした")
+            out = zellij("--session", name, "run", "--cwd", cwd, "--name", agent, "--",
+                         path, *launch.command_for(agent, name, remote)[1:], timeout=10)
+            pane = (re.search(r"terminal_\d+", out) or re.search(r"\d+", out))
+            pane = pane.group(0) if pane else "terminal_1"
+            pane = pane if pane.startswith("terminal_") else "terminal_" + pane
+            try:
+                zellij("--session", name, "action", "close-pane", "--pane-id", "terminal_0")
+            except Problem:
+                pass  # 閉じられなくても困らない
+        state, sent = None, False
+        end = time.time() + wait
+        while time.time() < end and not state:
+            time.sleep(1)
+            try:
+                state = launch.screen_state(self.screen(name, pane))
+            except (Problem, subprocess.TimeoutExpired):
+                pass
+        if state == "ready" and message.strip():
+            self.send(name, pane, message)
+            sent = True
+        return {"session": name, "pane": pane, "state": state or "timeout", "sent": sent}
+
+    # ---- まとめ役 ----
+
+    def manager(self):
+        if MANAGER not in self.sessions():
+            return {"running": False, "turns": []}
+        card = next((c for c in self.cards(include_manager=True) if c["session"] == MANAGER), None)
+        if not card:
+            return {"running": False, "turns": [], "error": "まとめ役のセッションはあるが、Claude Code が動いていません"}
+        turns = store.history(card["transcript"], limit=30)["turns"] if card["transcript"] else []
+        return {"running": True, "card": card, "turns": list(reversed(turns))}
+
+    def start_manager(self):
+        if MANAGER in self.sessions():
+            raise Problem("まとめ役はもう動いています")
+        return self.new_session(MANAGER_HOME, MANAGER, "claude", remote=True)
+
     # ---- カード ----
 
     def title(self, path):
@@ -113,11 +208,13 @@ class Desk:
             self.titles[path] = (mtime, store.title_of(path))
         return self.titles[path][1]
 
-    def cards(self):
+    def cards(self, include_manager=False):
         with self.reading:
             self.events.refresh()
         cards = []
         for session in self.sessions():
+            if session == MANAGER and not include_manager:
+                continue
             try:
                 panes = self.panes(session)
             except (Problem, ValueError, subprocess.TimeoutExpired):
@@ -133,7 +230,7 @@ class Desk:
         return cards
 
     def find(self, session, pane):
-        for card in self.cards():
+        for card in self.cards(include_manager=session == MANAGER):
             if card["session"] == session and card["pane"] == pane:
                 return card
         raise Problem("そのセッションかペインはもうありません")
@@ -195,6 +292,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 found = store.history(card["transcript"]) if card["transcript"] else {"title": "", "turns": []}
                 found["worklogs"] = store.worklogs(card["cwd"]) if card["cwd"] else []
                 return self.reply(200, found)
+            if url.path == "/api/manager":
+                return self.reply(200, self.desk.manager())
+            if url.path == "/api/diff":
+                card = self.desk.find(q["s"], q["p"])
+                try:
+                    return self.reply(200, diff.changes(card["cwd"]))
+                except diff.NotGit as e:
+                    return self.reply(200, {"error": str(e), "files": []})
+            if url.path == "/api/new":
+                return self.reply(200, {"folders": [short(f) for f in self.desk.folders()], "agents": self.desk.agents()})
             if url.path == "/api/worklog":
                 card = self.desk.find(q["s"], q["p"])
                 return self.reply(200, {"text": store.worklog(card["cwd"], q["name"])})
@@ -211,6 +318,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.desk.send(given["s"], given["p"], given["text"])
             elif self.path == "/api/key":
                 self.desk.key(given["s"], given["p"], given["key"])
+            elif self.path == "/api/new":
+                return self.reply(200, self.desk.new_session(given["cwd"], given.get("name", ""), given.get("agent", "claude"),
+                                                             given.get("message", ""), bool(given.get("remote", True))))
+            elif self.path == "/api/manager/start":
+                return self.reply(200, self.desk.start_manager())
             else:
                 return self.reply(404, {"error": "not found"})
             return self.reply(200, {"ok": True})

@@ -2,7 +2,8 @@ import http.client, json, os, sys, tempfile, threading, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hook, server, store
+import datetime, subprocess
+import diff, hook, launch, server, store
 
 ENV = {"ZELLIJ_SESSION_NAME": "work00", "ZELLIJ_PANE_ID": "1"}
 
@@ -146,6 +147,98 @@ class KeyTest(unittest.TestCase):
             z.assert_called_once_with("--session", "a", "action", "write", "--pane-id", "terminal_2", "--", "50")
             with self.assertRaises(server.Problem):
                 desk.key("a", "terminal_2", "rm")
+
+
+class DiffTest(unittest.TestCase):
+    TEXT = """diff --git a/a.py b/a.py
+index 1..2 100644
+--- a/a.py
++++ b/a.py
+@@ -3,3 +3,4 @@ def f():
+ keep
+-old
++new
++more
+ end
+diff --git a/b.txt b/b.txt
+new file mode 100644
+--- /dev/null
++++ b/b.txt
+@@ -0,0 +1 @@
++hello
+"""
+
+    def test_parse(self):
+        files = diff.parse(self.TEXT)
+        self.assertEqual([(f["path"], f["status"]) for f in files], [("a.py", "変更"), ("b.txt", "新規")])
+        lines = files[0]["hunks"][0]["lines"]
+        self.assertEqual([(l["kind"], l["old"], l["new"]) for l in lines],
+                         [(" ", 3, 3), ("-", 4, None), ("+", None, 4), ("+", None, 5), (" ", 5, 6)])
+
+    def test_real_repo(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = lambda *a: subprocess.run(["git", "-C", d, *a], capture_output=True, check=True)
+            run("init", "-q", "-b", "main")
+            with open(os.path.join(d, "x.txt"), "w") as f:
+                f.write("one\n")
+            self.assertEqual(diff.changes(d)["files"][0]["status"], "新規（未追加）")  # commit がまだない
+            run("add", ".")
+            run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+            with open(os.path.join(d, "x.txt"), "w") as f:
+                f.write("two\n")
+            found = diff.changes(d)
+            self.assertEqual((found["branch"], [l["text"] for l in found["files"][0]["hunks"][0]["lines"]]), ("main", ["one", "two"]))
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(diff.NotGit):
+            diff.changes(d)
+
+
+class LaunchTest(unittest.TestCase):
+    def test_screen_state(self):
+        self.assertEqual(launch.screen_state(" Trust this repository?\n\n ❯ No, exit\n   Yes, I trust this repository"), "trust")
+        self.assertEqual(launch.screen_state(" ❯ No, exit\n   Yes, I trust this folder"), "trust")
+        self.assertEqual(launch.screen_state("────\n❯ Try \"how does <filepath> work?\"\n────"), "ready")
+        self.assertEqual(launch.screen_state("────\n❯\n────"), "ready")
+        self.assertIsNone(launch.screen_state("本文\n 1. ❯ のある行"))
+
+    def test_command(self):
+        self.assertEqual(launch.command_for("claude", "w00", True), ["claude", "--remote-control", "w00"])
+        self.assertEqual(launch.command_for("codex", "w00", True), ["codex"])
+        self.assertNotIn("COLUMNS", launch.client_env())
+
+    def test_new_session_checks(self):
+        desk = server.Desk()
+        with mock.patch.object(desk, "sessions", return_value=["work00"]):
+            with self.assertRaises(server.Problem):
+                desk.new_session("/etc", "x", "claude")  # ホームの外
+            with self.assertRaises(server.Problem):
+                desk.new_session("~", "bad name!", "claude")
+            with self.assertRaises(server.Problem):
+                desk.new_session("~", "work00", "claude")  # もうある
+            self.assertEqual(desk.free_name("/Users/me/work"), "work01")
+
+    def test_send_guard(self):
+        desk = server.Desk()
+        with mock.patch.object(desk, "check"), mock.patch.object(desk, "find", return_value={"state": "permission"}), \
+                mock.patch.object(server, "zellij") as z:
+            with self.assertRaises(server.Problem):
+                desk.send("a", "terminal_1", "はい", guard=True)
+            desk.send("a", "terminal_1", "はい")  # 本人が画面から送るときは止めない
+            self.assertEqual(z.call_count, 2)
+
+
+class DayTest(unittest.TestCase):
+    def test_day_report(self):
+        lines = [{"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-12-22T14:00:00Z", "message": {"content": "昨日"}},
+                 {"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-12-23T03:00:00Z", "message": {"content": "今日"}},
+                 {"type": "assistant", "message": {"content": [{"type": "text", "text": "済み"}]}}]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write("\n".join(json.dumps(l, ensure_ascii=False) for l in lines))
+        self.addCleanup(os.remove, f.name)
+        day = store.local_day("2026-12-23T03:00:00Z")
+        t = datetime.datetime(day.year, day.month, day.day, 12).timestamp()
+        report = store.day_report([{"t": t, "transcript": f.name, "session": "w00", "cwd": ""}], day)
+        self.assertEqual([(r["session"], [x["prompt"] for x in r["turns"]]) for r in report], [("w00", ["今日"])])
+        self.assertEqual(store.day_report([], day, [{"transcript": f.name, "session": "now00", "cwd": ""}])[0]["session"], "now00")
 
 
 if __name__ == "__main__":

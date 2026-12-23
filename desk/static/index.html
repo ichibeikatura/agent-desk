@@ -13,10 +13,45 @@
   <h1>agent-desk</h1>
   <span id="counts"></span>
   <span class="grow"></span>
-  <button id="notify" type="button" hidden>通知を受け取る</button>
   <span id="status"></span>
+  <button id="notify" type="button" hidden>通知を受け取る</button>
+  <button id="open-new" type="button">＋ 新しい作業</button>
 </header>
-<main id="cards"></main>
+<div class="layout">
+  <main id="cards"></main>
+  <aside id="manager">
+    <div class="head">
+      <b>まとめ役</b>
+      <span class="badge"></span>
+      <span class="grow"></span>
+      <button class="start" type="button" hidden>まとめ役を起動</button>
+    </div>
+    <div class="talk"><p class="empty">まとめ役に、全体の状況や今日の作業のまとめを頼めます。各セッションへの伝言も頼めます（送る前に確認します）。</p></div>
+    <div class="now"></div>
+    <div class="ask"></div>
+    <div class="quick">
+      <button type="button" data-say="全体の状況を教えて。返事を待っているものから順に。">全体の状況</button>
+      <button type="button" data-say="今日なにをしたか、./desk today を使ってセッションごとにまとめて。">今日のまとめ</button>
+      <button type="button" data-say="返事を待っているセッションと、それぞれ何を聞かれているかをまとめて。">返事待ち</button>
+    </div>
+    <textarea rows="3" placeholder="まとめ役に話す（⌘Enter で送る）"></textarea>
+    <div class="row">
+      <button class="send" type="button">送る</button>
+      <button class="esc" type="button" title="まとめ役がしていることを止める（Esc）">中断</button>
+      <span class="grow"></span>
+      <button class="toggle-screen" type="button">画面</button>
+    </div>
+    <div class="screen" hidden>
+      <pre></pre>
+      <div class="keys">
+        <button data-key="up">↑</button><button data-key="down">↓</button><button data-key="enter">Enter</button>
+        <button data-key="esc">Esc</button><button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button>
+      </div>
+    </div>
+    <div class="error"></div>
+  </aside>
+</div>
+
 <template id="card">
   <article class="card">
     <div class="head">
@@ -35,6 +70,7 @@
         <button class="send" type="button">送る</button>
         <button class="esc" type="button" title="今していることを止める（Esc）">中断</button>
         <span class="grow"></span>
+        <button class="open-diff" type="button">変更</button>
         <button class="toggle-screen" type="button">画面</button>
         <button class="toggle-history" type="button">履歴</button>
       </div>
@@ -51,6 +87,36 @@
     <div class="history" hidden></div>
   </article>
 </template>
+
+<dialog id="diff">
+  <div class="dhead">
+    <b class="dtitle"></b>
+    <span class="dsub"></span>
+    <span class="grow"></span>
+    <button type="button" class="reload">読み直す</button>
+    <button type="button" class="close">閉じる</button>
+  </div>
+  <p class="hint">行を押すと、その行へのメモを書けます。書いたメモは下にまとまり、送る前に文を直せます。</p>
+  <div class="files"></div>
+  <div class="compose" hidden>
+    <textarea rows="6"></textarea>
+    <div class="row"><span class="grow"></span><button type="button" class="clear">メモを消す</button><button type="button" class="send">このセッションに送る</button></div>
+  </div>
+  <div class="error"></div>
+</dialog>
+
+<dialog id="new">
+  <form method="dialog">
+    <div class="dhead"><b>新しい作業</b><span class="grow"></span><button type="button" class="close">閉じる</button></div>
+    <label>フォルダ <input name="cwd" list="folders" required placeholder="~/Documents/github/…"></label>
+    <datalist id="folders"></datalist>
+    <label>セッションの名前 <input name="name" placeholder="空ならフォルダの名前＋番号"></label>
+    <label>エージェント <select name="agent"></select></label>
+    <label class="inline"><input type="checkbox" name="remote" checked> Remote Control を付ける（claude.ai やスマホにも出る）</label>
+    <label>最初に頼むこと（なくてもよい） <textarea name="message" rows="4"></textarea></label>
+    <div class="row"><span class="result"></span><span class="grow"></span><button type="submit" class="send">作る</button></div>
+  </form>
+</dialog>
 <script src="/app.js"></script>
 </body>
 </html>

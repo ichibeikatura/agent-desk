@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./desk list)",
+      "Bash(./desk list:*)",
+      "Bash(./desk history:*)",
+      "Bash(./desk screen:*)",
+      "Bash(./desk today)",
+      "Bash(./desk today:*)",
+      "Bash(./desk worklog:*)"
+    ]
+  }
+}

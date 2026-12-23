@@ -1,5 +1,5 @@
 """記録（events.jsonl）と Claude Code の会話記録を読み、カードと履歴の中身を作る。zellij は呼ばない。"""
-import json, os, re
+import datetime, json, os, re
 
 STATE = os.environ.get("AGENT_DESK_STATE") or os.path.join(os.path.expanduser("~"), ".local", "state", "agent-desk")
 PROJECTS = os.path.join(os.path.expanduser("~"), ".claude", "projects")
@@ -212,3 +212,32 @@ def screen_options(screen):
             break
         run.append({"n": k, "label": found[k]})
     return run if len(run) >= 2 else []
+
+
+def local_day(stamp):
+    """会話記録の時刻（UTC の ISO 形式）を、この Mac の日付にする。"""
+    try:
+        at = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+    return at.astimezone().date()
+
+
+def day_report(events, day, current=()):
+    """その日に動いたセッションごとに、頼んだことと返事を集める。
+    events（hook の記録）から閉じたセッションも拾い、current（今あるカード）で記録の前から動いているものも拾う。"""
+    seen = {}  # 会話記録 → セッション名と作業フォルダ
+    for card in current:
+        if card.get("transcript"):
+            seen[card["transcript"]] = {"session": card["session"], "cwd": card["cwd"]}
+    for e in events:
+        if e.get("transcript") and datetime.date.fromtimestamp(e.get("t", 0)) == day:
+            seen.setdefault(e["transcript"], {"session": e.get("session", ""), "cwd": e.get("cwd", "")})
+    report = []
+    for path, where in seen.items():
+        h = history(path, limit=200)
+        turns = [t for t in reversed(h["turns"]) if local_day(t["t"]) == day]
+        logs = [n for n in worklogs(where["cwd"]) if n == "worklog-%s.md" % day.isoformat()] if where["cwd"] else []
+        if turns or logs:
+            report.append({**where, "title": h["title"], "turns": turns, "worklogs": logs})
+    return report

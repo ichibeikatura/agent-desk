@@ -4,7 +4,7 @@ zellij で動く AI エージェントを、ブラウザの1画面（カード�
 
 ## 守ること
 
-- **依存を足さない。** Python は標準ライブラリだけ、画面は素の HTML・CSS・JS（ビルドなし）。外部コマンドは `zellij` だけ
+- **依存を足さない。** Python は標準ライブラリだけ、画面は素の HTML・CSS・JS（ビルドなし）。外部コマンドは `zellij` と `git`（変更の確認で読むだけ）だけ
 - `desk/hook.py` は Claude Code の全セッションの hook から呼ばれる。macOS の `/usr/bin/python3`（3.9）で動く書き方にし、何があっても 0 で終わり、Claude Code を待たせない。zellij の外では何もしない
 - hook の記録（`~/.local/state/agent-desk/events.jsonl`）の項目を変えたら、`store.state_of` とテストも直す。実際に使う hook は `desk.sh hooks` が `~/.local/share/agent-desk/hook.py` に写したもの（直したら `desk.sh hooks` をやり直す）
 - **ペインに打ち込むのは、本人が画面で書いた文と押したキーだけ。** 自動で答えたり、許可を出したりしない（まとめ役を足すときも同じ）
@@ -12,6 +12,10 @@ zellij で動く AI エージェントを、ブラウザの1画面（カード�
 - サーバーは 127.0.0.1 だけで待つ。API は起動ごとの合言葉（`X-Desk-Token`）と Host（`localhost:<port>` か `127.0.0.1:<port>`）を確かめる。この確かめを外さない
 - 画面はポーリングでカードを作り直さずに中身だけ書き換える（返事の欄に書きかけの文を消さないため）
 - サーバーは launchd で起動しない（`~/Documents` が読めず、作業ログが出ない）
+- 新しいセッションは zellij-send と同じ手順で作る（`desk/launch.py` の先頭のコメント）。`attach --create-background` に変えない
+- 起動直後の画面の見分け（信頼確認か、入力待ちか）は Claude Code の版で文言が変わる。変わったら `launch.TRUST` と `screen_state` とテストを直す
+- まとめ役の決まりは `manager/CLAUDE.md`。まとめ役が書き換えてよいのは `manager/` の中だけ。`desk send` は質問・許可を待っているペインには送らない（`Desk.send` の guard）
+- 変更の確認は読むだけ。git を書き換える操作（add・commit・checkout など）をサーバーに足さない
 
 ## 試す
 
