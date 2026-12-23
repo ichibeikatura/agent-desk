@@ -17,6 +17,7 @@ STATIC = os.path.join(HERE, "static")
 AGENTS = ("claude", "codex", "agy")
 MANAGER = "desk-manager"  # まとめ役のセッション（カードには出さず、会話欄に出す）
 MANAGER_HOME = os.path.join(os.path.dirname(HERE), "manager")
+MANAGER_PREFS = os.path.expanduser("~/.local/state/agent-desk/manager.json")  # 会話の相手を起動するときのモデルと考える深さ
 HOME = os.path.expanduser("~")
 SEARCH = [os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
 ENTER_DELAY = 0.3  # 貼り付けのあと Enter まで待つ（zellij-send の実測。早いと Claude Code が Enter を捨てる）
@@ -38,6 +39,17 @@ def log_request(agent, day=None):
     """終える前にエージェントに送る作業ログの依頼（zellij-send の Q と同じ文）。"""
     return ("%s%s に書いて。ファイルが無ければ作り、あれば末尾に足す。%s には書かないで。"
             % (LOG_REQUEST, time.strftime(LOG_FILE, day or time.localtime()), RULE_FILE.get(agent, "AGENTS.md")))
+
+
+def model_in(transcript, tail=512 * 1024):
+    """記録の最後の返事を書いたモデル（いま実際に動いているもの）。"""
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(max(0, os.path.getsize(transcript) - tail))
+            found = re.findall(rb'"model":"(claude-[^"]+)"', f.read())
+    except OSError:
+        return ""
+    return found[-1].decode() if found else ""
 
 
 def mtime(path):
@@ -309,7 +321,7 @@ class Desk:
             n += 1
         return "%s%02d" % (stem[:36], n)
 
-    def new_session(self, cwd, name, agent, message="", remote=True, wait=20):
+    def new_session(self, cwd, name, agent, message="", remote=True, wait=20, model="", effort=""):
         """セッションを作ってエージェントを起動する。入力を待つ画面になったら message を送る。"""
         cwd = os.path.realpath(os.path.expanduser(cwd))
         if not os.path.isdir(cwd) or not (cwd + os.sep).startswith(HOME + os.sep):
@@ -326,7 +338,7 @@ class Desk:
             if not launch.create_session(zellij_path(), name) or name not in self.sessions():
                 raise Problem("zellij のセッションを作れませんでした")
             out = zellij("--session", name, "run", "--cwd", cwd, "--name", agent, "--",
-                         path, *launch.command_for(agent, name, remote)[1:], timeout=10)
+                         path, *launch.command_for(agent, name, remote, model, effort)[1:], timeout=10)
             pane = (re.search(r"terminal_\d+", out) or re.search(r"\d+", out))
             pane = pane.group(0) if pane else "terminal_1"
             pane = pane if pane.startswith("terminal_") else "terminal_" + pane
@@ -350,18 +362,40 @@ class Desk:
     # ---- まとめ役 ----
 
     def manager(self):
+        prefs = self.manager_prefs()
         if MANAGER not in self.sessions():
-            return {"running": False, "turns": []}
+            return {"running": False, "turns": [], "prefs": prefs}
         card = next((c for c in self.cards(include_manager=True) if c["session"] == MANAGER), None)
         if not card:
-            return {"running": False, "turns": [], "error": "会話の相手のセッションはあるが、Claude Code が動いていません"}
+            return {"running": False, "turns": [], "prefs": prefs, "error": "会話の相手のセッションはあるが、Claude Code が動いていません"}
         turns = store.history(card["transcript"], limit=30)["turns"] if card["transcript"] else []
-        return {"running": True, "card": card, "turns": list(reversed(turns))}
+        return {"running": True, "card": card, "turns": list(reversed(turns)), "prefs": prefs,
+                "model_now": model_in(card["transcript"]) if card["transcript"] else ""}
+
+    def manager_prefs(self):
+        try:
+            with open(MANAGER_PREFS, encoding="utf-8") as f:
+                prefs = json.load(f)
+        except (OSError, ValueError):
+            prefs = {}
+        return {"model": str(prefs.get("model") or ""), "effort": str(prefs.get("effort") or "")}
+
+    def set_manager_prefs(self, model, effort):
+        """会話の相手のモデルと考える深さ（空なら Claude Code の設定どおり）。次に起動したときから効く。"""
+        if model and model not in self.info.read()["choices"]["models"]:
+            raise Problem("選べないモデルです：%s" % model)
+        if effort and effort not in claude_info.EFFORTS:
+            raise Problem("選べない考える深さです：%s" % effort)
+        os.makedirs(os.path.dirname(MANAGER_PREFS), exist_ok=True)
+        with open(MANAGER_PREFS, "w", encoding="utf-8") as f:
+            json.dump({"model": model, "effort": effort}, f, ensure_ascii=False)
+        return self.manager_prefs()
 
     def start_manager(self):
         if MANAGER in self.sessions():
             raise Problem("会話の相手はもう動いています")
-        return self.new_session(MANAGER_HOME, MANAGER, "claude", remote=True)
+        prefs = self.manager_prefs()
+        return self.new_session(MANAGER_HOME, MANAGER, "claude", remote=True, model=prefs["model"], effort=prefs["effort"])
 
     # ---- カード ----
 
@@ -501,6 +535,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, self.desk.quit(given["s"], bool(given.get("log", True))))
             elif self.path == "/api/claude/set":
                 return self.reply(200, self.desk.info.set(given["part"], given.get("name", ""), given.get("value")))
+            elif self.path == "/api/manager/prefs":
+                return self.reply(200, self.desk.set_manager_prefs(str(given.get("model") or ""), str(given.get("effort") or "")))
             elif self.path == "/api/manager/start":
                 return self.reply(200, self.desk.start_manager())
             else:

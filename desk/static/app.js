@@ -174,7 +174,7 @@ function paintManagerRoot(list) {
   root.querySelector(".line2").textContent = !view.loaded ? "" : list.length ? parts.join("。") : "動いているエージェントはありません";
   const last = m.turns.length ? m.turns[m.turns.length - 1] : null;
   const when = last && last.t ? new Date(last.t).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) : "";
-  root.querySelector(".when").textContent = !m.running ? "押すと右で話せます（会話の相手は止まっています）" : when ? `会話：${when} に最後の答え` : "押すと右で話せます";
+  root.querySelector(".when").textContent = !m.running ? "押すと右で話せます（会話の相手は止まっています）" : when ? `会話：${when} に最後の答え` + (m.modelNow ? `・${m.modelNow.replace("claude-", "")}` : "") : "押すと右で話せます";
 }
 
 // ---- 右の表示 ----
@@ -236,6 +236,7 @@ function paintDetail() {
   $(".start").hidden = !manager || view.manager.running || !view.loaded;
   $(".quit").hidden = !card || (quit && !quit.end);
   $(".quick").hidden = !manager;
+  paintManagerPrefs(manager);
   $(".reply textarea").placeholder = manager ? "ここに話すと、全体を見て答えます（Shift+Enter で送る）" : "返事（Shift+Enter で送る）";
   detail.querySelectorAll(".reply button, .quick button").forEach(b => { b.disabled = !card; });
   $(".quitting").textContent = !quit ? "" : quit.error ? `終えられませんでした：${quit.error}` : quit.step;
@@ -247,6 +248,33 @@ function paintDetail() {
   if (manager && view.manager.error) showError(view.manager.error);
   renderAsk();
   if (view.tab === "talk") paintTalk();
+}
+
+// ---- 会話の相手のモデルと考える深さ（次に「会話を始める」ときから効く） ----
+
+const FALLBACK_MODELS = ["opus", "fable", "sonnet", "haiku"];
+const FALLBACK_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+function paintManagerPrefs(manager) {
+  const box = $(".mprefs");
+  if (!manager) { box.replaceChildren(); box.dataset.sig = ""; return; }
+  const m = view.manager, p = m.prefs || { model: "", effort: "" };
+  const models = view.claude ? view.claude.choices.models : FALLBACK_MODELS;
+  const efforts = view.claude ? view.claude.choices.efforts : FALLBACK_EFFORTS;
+  const sig = JSON.stringify([p, models, m.running, m.modelNow]);
+  if (box.dataset.sig === sig || box.contains(document.activeElement)) return;
+  box.dataset.sig = sig;
+  const save = async (model, effort) => {
+    showError("");
+    try { m.prefs = await api("/api/manager/prefs", { model, effort }); box.dataset.sig = ""; paintManagerPrefs(true); }
+    catch (e) { showError(e); box.dataset.sig = ""; paintManagerPrefs(true); }
+  };
+  const general = view.claude ? `（Claude の設定：${view.claude.model || "既定"}・${view.claude.effort || "既定"}）` : "";
+  box.replaceChildren(
+    el("label", {}, "モデル ", choose([["", "Claude の設定どおり"], ...models.map(x => [x, x])], p.model, v => save(v, p.effort))),
+    el("label", {}, "考える深さ ", choose([["", "Claude の設定どおり"], ...efforts.map(x => [x, x])], p.effort, v => save(p.model, v))),
+    el("span", { className: "hint" }, (m.running ? (m.modelNow ? `いまは ${m.modelNow.replace("claude-", "")} で動いています。` : "") +
+      "変えたものは、終えて「会話を始める」から効きます" : "次に「会話を始める」ときから効きます") + general));
 }
 
 // ---- 待っている質問・許可 ----
@@ -878,7 +906,8 @@ async function refresh() {
     offset = Date.now() / 1000 - data.now;
     view.quits = data.quits || {};
     view.loaded = true;
-    view.manager = { running: m.running, card: m.card || null, turns: m.turns || [], error: m.error || "" };
+    view.manager = { running: m.running, card: m.card || null, turns: m.turns || [], error: m.error || "",
+                     prefs: m.prefs || { model: "", effort: "" }, modelNow: m.model_now || "" };
     const list = data.cards.slice().sort((a, b) => (ORDER[a.state] ?? 5) - (ORDER[b.state] ?? 5) || a.session.localeCompare(b.session) || a.pane.localeCompare(b.pane));
     const before = view.cards;
     view.cards = new Map(list.map(c => [c.session + " " + c.pane, c]));

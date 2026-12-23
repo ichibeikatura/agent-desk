@@ -193,3 +193,5 @@ table.list select { font: inherit; font-size: 12px; }
 .pane.status .sbar i.today.high { background: var(--asking); }
 .pane.status .h a { text-decoration: none; }
 .pane.status .usage .srow { grid-template-columns: 180px 1fr 260px; }
+#detail .sub .mprefs { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; font-size: 12px; color: var(--sub); }
+#detail .sub .mprefs select { font: inherit; }

@@ -51,10 +51,14 @@ def create_session(zellij, name, size=SIZE, delay=DETACH_DELAY, timeout=10):
     return code == 0
 
 
-def command_for(agent, name, remote):
+def command_for(agent, name, remote, model="", effort=""):
     words = [agent]
     if agent == "claude" and remote:
         words += ["--remote-control", name]  # claude.ai やスマホにも、この名前で出る
+    if agent == "claude" and model:
+        words += ["--model", model]
+    if agent == "claude" and effort:
+        words += ["--effort", effort]
     return words
 
 

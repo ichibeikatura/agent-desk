@@ -14,7 +14,7 @@ CLAUDE = os.path.join(HOME, ".claude")
 BACKUP = os.path.join(HOME, ".local", "state", "agent-desk", "settings-backup")
 KEEP_BACKUP = 30
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-MODELS = ("opus", "sonnet", "haiku", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+MODELS = ("opus", "fable", "sonnet", "haiku", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 SKILL_STATES = {"on": "使う", "name-only": "名前だけ見せる", "user-invocable-only": "自分で呼ぶときだけ", "off": "切る"}
 
 

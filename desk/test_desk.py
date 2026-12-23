@@ -204,6 +204,8 @@ class LaunchTest(unittest.TestCase):
     def test_command(self):
         self.assertEqual(launch.command_for("claude", "w00", True), ["claude", "--remote-control", "w00"])
         self.assertEqual(launch.command_for("codex", "w00", True), ["codex"])
+        self.assertEqual(launch.command_for("claude", "w00", False, "fable", "high"), ["claude", "--model", "fable", "--effort", "high"])
+        self.assertEqual(launch.command_for("codex", "w00", False, "fable", "high"), ["codex"])
         self.assertNotIn("COLUMNS", launch.client_env())
 
     def test_new_session_checks(self):
@@ -441,6 +443,26 @@ class ClaudeSetTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.info.set(part, name, value)
         self.assertEqual(json.loads(self.saved()), self.first)
+
+
+class ManagerPrefsTest(unittest.TestCase):
+    def test_save_and_refuse(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(server, "MANAGER_PREFS", os.path.join(d, "m.json")):
+            fake = mock.Mock()
+            fake.info.read.return_value = {"choices": {"models": ["opus", "fable"]}}
+            fake.manager_prefs = lambda: server.Desk.manager_prefs(fake)
+            self.assertEqual(fake.manager_prefs(), {"model": "", "effort": ""})
+            self.assertEqual(server.Desk.set_manager_prefs(fake, "fable", "xhigh"), {"model": "fable", "effort": "xhigh"})
+            for model, effort in [("gpt", ""), ("", "huge")]:
+                with self.assertRaises(server.Problem):
+                    server.Desk.set_manager_prefs(fake, model, effort)
+            self.assertEqual(fake.manager_prefs(), {"model": "fable", "effort": "xhigh"})
+
+    def test_model_in(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write('{"message":{"model":"claude-opus-5-5"}}\n{"message":{"model":"<synthetic>"}}\n{"message":{"model":"claude-fable-5-2"}}\n')
+        self.assertEqual(server.model_in(f.name), "claude-fable-5-2")
+        os.remove(f.name)
 
 
 if __name__ == "__main__":
