@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="desk-token" content="{{TOKEN}}">
+<title>agent-desk</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%221%22 y=%221%22 width=%226%22 height=%226%22 rx=%221%22 fill=%22%232f6fdf%22/%3E%3Crect x=%229%22 y=%221%22 width=%226%22 height=%226%22 rx=%221%22 fill=%22%23d9480f%22/%3E%3Crect x=%221%22 y=%229%22 width=%226%22 height=%226%22 rx=%221%22 fill=%22%232b8a3e%22/%3E%3Crect x=%229%22 y=%229%22 width=%226%22 height=%226%22 rx=%221%22 fill=%22%23868e96%22/%3E%3C/svg%3E">
+</head>
+<body>
+<header>
+  <h1>agent-desk</h1>
+  <span id="counts"></span>
+  <span class="grow"></span>
+  <button id="notify" type="button" hidden>通知を受け取る</button>
+  <span id="status"></span>
+</header>
+<main id="cards"></main>
+<template id="card">
+  <article class="card">
+    <div class="head">
+      <span class="badge"></span>
+      <span class="name"></span>
+      <span class="elapsed"></span>
+    </div>
+    <div class="title"></div>
+    <div class="place"></div>
+    <div class="now"></div>
+    <div class="ask"></div>
+    <details class="prompt"><summary>最後に頼んだこと</summary><p></p></details>
+    <div class="reply">
+      <textarea rows="2" placeholder="返事（⌘Enter で送る）"></textarea>
+      <div class="row">
+        <button class="send" type="button">送る</button>
+        <button class="esc" type="button" title="今していることを止める（Esc）">中断</button>
+        <span class="grow"></span>
+        <button class="toggle-screen" type="button">画面</button>
+        <button class="toggle-history" type="button">履歴</button>
+      </div>
+      <div class="error"></div>
+    </div>
+    <div class="screen" hidden>
+      <pre></pre>
+      <div class="keys">
+        <button data-key="up">↑</button><button data-key="down">↓</button><button data-key="enter">Enter</button>
+        <button data-key="esc">Esc</button><button data-key="tab">Tab</button><button data-key="space">Space</button>
+        <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button><button data-key="4">4</button>
+      </div>
+    </div>
+    <div class="history" hidden></div>
+  </article>
+</template>
+<script src="/app.js"></script>
+</body>
+</html>
