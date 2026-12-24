@@ -17,6 +17,7 @@ STATIC = os.path.join(HERE, "static")
 AGENTS = ("claude", "codex", "agy")
 MANAGER = "desk-manager"  # まとめ役のセッション（カードには出さず、会話欄に出す）
 MANAGER_HOME = os.path.join(os.path.dirname(HERE), "manager")
+BUSY = ("working", "asking", "permission")  # この間は /model・/effort を打ち込まない
 COMMAND_GAP = 1.5  # /model と /effort を続けて打ち込むときの間
 MANAGER_PREFS = os.path.expanduser("~/.local/state/agent-desk/manager.json")  # 会話の相手を起動するときのモデルと考える深さ
 HOME = os.path.expanduser("~")
@@ -98,6 +99,7 @@ class Desk:
         self.lock = threading.Lock()  # 打ち込みを1つずつにする
         self.reading = threading.Lock()  # 記録の読み込みを1つずつにする
         self.titles = {}  # 会話記録 → (更新時刻, 題名)
+        self.models = {}  # 会話記録 → (更新時刻, 最後の返事を書いたモデル)
         self.quits = {}  # セッション → 終える途中の様子 {step, error, end}
         self.quit_lock = threading.Lock()
         self.journal = status.Journal()
@@ -382,7 +384,7 @@ class Desk:
             return {"running": False, "turns": [], "prefs": prefs, "error": "会話の相手のセッションはあるが、Claude Code が動いていません"}
         turns = store.history(card["transcript"], limit=30)["turns"] if card["transcript"] else []
         return {"running": True, "card": card, "turns": list(reversed(turns)), "prefs": prefs,
-                "model_now": model_in(card["transcript"]) if card["transcript"] else ""}
+                "model_now": card.get("model", "")}
 
     def manager_prefs(self):
         try:
@@ -392,14 +394,19 @@ class Desk:
             prefs = {}
         return {"model": str(prefs.get("model") or ""), "effort": str(prefs.get("effort") or "")}
 
-    def set_manager_prefs(self, model, effort):
-        """会話の相手のモデルと考える深さ（空なら Claude Code の設定どおり）。起動するときに渡し、
-        動いていて手が空いていれば /model・/effort を打ち込んで今すぐ効かせる（CLAUDE.md で決めた例外）。"""
+    def check_prefs(self, model, effort):
+        """選べるモデルと考える深さか確かめる（空は「Claude の設定どおり」）。Claude の設定を返す。"""
         general = self.info.read()
         if model and model not in general["choices"]["models"]:
             raise Problem("選べないモデルです：%s" % model)
         if effort and effort not in claude_info.EFFORTS:
             raise Problem("選べない考える深さです：%s" % effort)
+        return general
+
+    def set_manager_prefs(self, model, effort):
+        """会話の相手のモデルと考える深さ（空なら Claude Code の設定どおり）。起動するときに渡し、
+        動いていて手が空いていれば /model・/effort を打ち込んで今すぐ効かせる（CLAUDE.md で決めた例外）。"""
+        general = self.check_prefs(model, effort)
         before = self.manager_prefs()
         os.makedirs(os.path.dirname(MANAGER_PREFS), exist_ok=True)
         with open(MANAGER_PREFS, "w", encoding="utf-8") as f:
@@ -412,13 +419,28 @@ class Desk:
         card = next((c for c in self.cards(include_manager=True) if c["session"] == MANAGER), None)
         if not card:
             return prefs
-        if card["state"] in ("working", "asking", "permission"):
+        if card["state"] in BUSY:
             prefs["note"] = "会話の相手が答えている途中か返事を待っているので、いまは変えていません。次に起動したときから効きます"
             return prefs
         done, notes = self.type_commands(MANAGER, card["pane"], commands)
         prefs["applied"] = bool(done)
         prefs["note"] = "".join(["いまの会話にも %s を打ち込みました。" % "・".join(done) if done else ""] + notes)
         return prefs
+
+    def set_session_prefs(self, session, pane, part, value):
+        """動いている Claude Code のセッション1つのモデルか考える深さを、/model・/effort で変える
+        （本人が画面で選んだときだけ。CLAUDE.md で決めた例外）。空は「Claude の設定どおり」。"""
+        if part not in ("model", "effort"):
+            raise Problem("変えられるのはモデルと考える深さだけです")
+        card = self.find(session, pane)
+        if card["agent"] != "claude":
+            raise Problem("モデルと考える深さを変えられるのは Claude Code のセッションだけです")
+        general = self.check_prefs(value if part == "model" else "", value if part == "effort" else "")
+        if card["state"] in BUSY:
+            raise Problem("作業中か返事を待っているので、いまは変えられません。手が空いてから選んでください")
+        command = ("/model " + (value or general.get("model") or "default")) if part == "model" else ("/effort " + (value or "auto"))
+        done, notes = self.type_commands(session, pane, [command])
+        return {"applied": bool(done), "note": "".join(["%s を打ち込みました。" % command if done else ""] + notes)}
 
     def type_commands(self, session, pane, commands):
         """/model・/effort を1つずつ打ち込む。確認の画面が出たら Esc で取り消す（自分で出した画面なので）。
@@ -450,6 +472,15 @@ class Desk:
 
     # ---- カード ----
 
+    def model(self, path):
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return ""
+        if self.models.get(path, (0,))[0] != mtime:
+            self.models[path] = (mtime, model_in(path))
+        return self.models[path][1]
+
     def title(self, path):
         try:
             mtime = os.path.getmtime(path)
@@ -477,7 +508,8 @@ class Desk:
                 transcript = card["transcript"] or (store.guess_transcript(cwd) if p["agent"] == "claude" else "")
                 card.update(session=session, pane=p["pane"], agent=p["agent"], cwd=cwd, work=work or cwd, transcript=transcript,
                             guessed=not card["transcript"] and bool(transcript),
-                            summary=(p["program"] or {}).get("msg") or "", title=self.title(transcript) if transcript else "")
+                            summary=(p["program"] or {}).get("msg") or "", title=self.title(transcript) if transcript else "",
+                            model=self.model(transcript) if transcript and p["agent"] == "claude" else "")
                 cards.append(card)
         return cards
 
@@ -578,8 +610,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif self.path == "/api/key":
                 self.desk.key(given["s"], given["p"], given["key"])
             elif self.path == "/api/new":
+                model, effort = str(given.get("model") or ""), str(given.get("effort") or "")
+                if model or effort:
+                    self.desk.check_prefs(model, effort)
                 return self.reply(200, self.desk.new_session(given["cwd"], given.get("name", ""), given.get("agent", "claude"),
-                                                             given.get("message", ""), bool(given.get("remote", True))))
+                                                             given.get("message", ""), bool(given.get("remote", True)),
+                                                             model=model, effort=effort))
             elif self.path == "/api/status/run":
                 self.desk.summarize(given.get("mode", "tidy"))
             elif self.path == "/api/quit":
@@ -588,6 +624,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, self.desk.info.set(given["part"], given.get("name", ""), given.get("value")))
             elif self.path == "/api/manager/prefs":
                 return self.reply(200, self.desk.set_manager_prefs(str(given.get("model") or ""), str(given.get("effort") or "")))
+            elif self.path == "/api/session/prefs":
+                return self.reply(200, self.desk.set_session_prefs(given["s"], given["p"], str(given.get("part") or ""),
+                                                                   str(given.get("value") or "")))
             elif self.path == "/api/manager/start":
                 return self.reply(200, self.desk.start_manager())
             else:

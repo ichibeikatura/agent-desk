@@ -457,6 +457,7 @@ class ManagerPrefsTest(unittest.TestCase):
             fake = mock.Mock()
             fake.info.read.return_value = {"choices": {"models": ["opus", "fable"]}}
             fake.manager_prefs = lambda: server.Desk.manager_prefs(fake)
+            fake.check_prefs = lambda m, e: server.Desk.check_prefs(fake, m, e)
             fake.sessions.return_value = []
             self.assertEqual(fake.manager_prefs(), {"model": "", "effort": ""})
             self.assertEqual(server.Desk.set_manager_prefs(fake, "fable", "xhigh"),
@@ -480,6 +481,32 @@ class ManagerPrefsTest(unittest.TestCase):
             f.write('{"message":{"model":"claude-opus-5-5"}}\n{"message":{"model":"<synthetic>"}}\n{"message":{"model":"claude-fable-5-2"}}\n')
         self.assertEqual(server.model_in(f.name), "claude-fable-5-2")
         os.remove(f.name)
+
+
+class SessionPrefsTest(unittest.TestCase):
+    def fake(self, state="idle", agent="claude"):
+        fake = mock.Mock()
+        fake.info.read.return_value = {"model": "opus", "choices": {"models": ["opus", "sonnet"]}}
+        fake.check_prefs = lambda m, e: server.Desk.check_prefs(fake, m, e)
+        fake.find.return_value = {"session": "w00", "pane": "terminal_1", "state": state, "agent": agent}
+        fake.type_commands.return_value = (["x"], [])
+        return fake
+
+    def test_types_one_command(self):
+        for part, value, command in [("model", "sonnet", "/model sonnet"), ("model", "", "/model opus"),
+                                     ("effort", "xhigh", "/effort xhigh"), ("effort", "", "/effort auto")]:
+            fake = self.fake()
+            got = server.Desk.set_session_prefs(fake, "w00", "terminal_1", part, value)
+            fake.type_commands.assert_called_once_with("w00", "terminal_1", [command])
+            self.assertTrue(got["applied"])
+
+    def test_refuses(self):
+        for fake, part, value in [(self.fake(state="working"), "model", "sonnet"), (self.fake(state="permission"), "effort", "high"),
+                                  (self.fake(agent="codex"), "model", "sonnet"), (self.fake(), "model", "gpt"),
+                                  (self.fake(), "effort", "huge"), (self.fake(), "mode", "plan")]:
+            with self.assertRaises(server.Problem):
+                server.Desk.set_session_prefs(fake, "w00", "terminal_1", part, value)
+            fake.type_commands.assert_not_called()
 
 
 class ManagerApplyTest(unittest.TestCase):

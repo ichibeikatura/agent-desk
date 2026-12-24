@@ -9,7 +9,7 @@ zellij で動く AI エージェントを、ブラウザの1画面（左にツ�
 - hook の記録（`~/.local/state/agent-desk/events.jsonl`）の項目を変えたら、`store.state_of` とテストも直す。実際に使う hook は `desk.sh hooks` が `~/.local/share/agent-desk/hook.py` に写したもの（直したら `desk.sh hooks` をやり直す）
 - **ペインに打ち込むのは、本人が画面で書いた文と押したキーだけ。** 自動で答えたり、許可を出したりしない（まとめ役を足すときも同じ）。例外は次の2つだけ
   - 本人が「終える」を押したときの決まった文（作業ログの依頼と `/exit`。zellij-send の `Q` と同じ文）
-  - 本人が会話の相手（`desk-manager`）のモデルか考える深さを選んだときの `/model 〜`・`/effort 〜`。会話の相手の手が空いているときだけ、1つずつ打つ。打った結果に確認の画面が出たら（例：Fable 5.2 の使用クレジット）、Esc で取り消して本人に知らせる。ほかの答えは選ばない
+  - 本人が画面で、Claude Code のセッション（会話の相手 `desk-manager` か、各セッション）のモデルか考える深さを選んだときの `/model 〜`・`/effort 〜`。そのセッションの手が空いているときだけ（`server.BUSY` でない）、1つずつ打つ。打った結果に確認の画面が出たら（例：Fable 5.2 の使用クレジット）、Esc で取り消して本人に知らせる。ほかの答えは選ばない
 - `/model`・`/effort` はセッションの中から打っても `~/.claude/settings.json` に全体の既定として保存される（2.1.357 で実測）。打つ前に `model`・`effortLevel`・`modelSettings` を覚えておき、打ったあと戻す（`claude_info.Info.model_snapshot`・`restore_models`）。動いているセッションのモデルは、戻しても変わらない
 - 終える手順は zellij-send の `zellij-send-quit` に合わせる：作業中・質問・許可待ちならログを頼まず断る。質問の画面に `/exit` を打ち込まない（選択の確定になる）。ログが書き終わらなければ消さずに残す
 - 打ち込みの作法は zellij-send の実測に合わせる：本文は `paste` のあと 0.3 秒おいて Enter（`write 13`）。Claude Code の選択肢は数字のキー1つを `write` で送り、Enter を足さない（`~/Documents/github/zellij-send/zellij-send-core.el` の `[:number-keys]` の実測メモ）

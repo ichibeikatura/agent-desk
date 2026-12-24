@@ -132,6 +132,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 #new label { display: flex; flex-direction: column; gap: 3px; margin: 8px 0; font-size: 13px; }
 #new label.inline { flex-direction: row; align-items: center; gap: 6px; }
 #new input:not([type]), #new select { font: inherit; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+#new .row2 { display: flex; gap: 12px; }
+#new .row2 label { flex: 1; }
 #new .result { font-size: 12px; color: var(--sub); }
 .ai code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--bg); padding: 0 3px; border-radius: 3px; }
 

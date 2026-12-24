@@ -16,6 +16,7 @@ const view = {
   nodes: new Map(),  // "session pane" → ツリーの行
   groups: new Map(),  // session → ツリーのまとまり
   manager: { running: false, card: null, turns: [], error: "" },
+  sessionPrefs: {},  // "session pane" → ここで選んだ考える深さと、打ち込んだ結果
   quits: {},
   loaded: false,
   drafts: new Map(),  // 選んでいるもの → 書きかけの文
@@ -257,7 +258,7 @@ const FALLBACK_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 function paintManagerPrefs(manager) {
   const box = $(".mprefs");
-  if (!manager) { box.replaceChildren(); box.dataset.sig = ""; return; }
+  if (!manager) return paintSessionPrefs(box, current());
   const m = view.manager, p = m.prefs || { model: "", effort: "" };
   const models = view.claude ? view.claude.choices.models : FALLBACK_MODELS;
   const efforts = view.claude ? view.claude.choices.efforts : FALLBACK_EFFORTS;
@@ -282,6 +283,44 @@ function paintManagerPrefs(manager) {
     el("label", {}, "考える深さ ", choose([["", "Claude の設定どおり"], ...efforts.map(x => [x, x])], p.effort, v => save(p.model, v))),
     el("span", { className: "hint" }, note || ((m.running ? (m.modelNow ? `いまは ${m.modelNow.replace("claude-", "")} で動いています。` : "") +
       "変えると、手が空いていればいまの会話にもすぐ効きます" : "次に「会話を始める」ときから効きます") + general)));
+}
+
+// ---- 各セッションのモデルと考える深さ（手が空いているときに /model・/effort を打ち込む） ----
+
+const BUSY = ["working", "asking", "permission"];
+
+function paintSessionPrefs(box, card) {
+  if (!card || card.agent !== "claude") { box.replaceChildren(); box.dataset.sig = ""; return; }
+  const key = card.session + " " + card.pane;
+  const models = view.claude ? view.claude.choices.models : FALLBACK_MODELS;
+  const efforts = view.claude ? view.claude.choices.efforts : FALLBACK_EFFORTS;
+  const busy = BUSY.includes(card.state);
+  const mine = view.sessionPrefs[key] || {};
+  const note = mine.note && Date.now() - mine.note.at < 60000 ? mine.note.text : "";
+  const sig = JSON.stringify([key, models, busy, card.model, mine, note]);
+  if (box.dataset.sig === sig || box.contains(document.activeElement)) return;
+  box.dataset.sig = sig;
+  const save = async (part, value) => {
+    showError("");
+    if (box.contains(document.activeElement)) document.activeElement.blur();
+    box.querySelectorAll("select").forEach(s => { s.disabled = true; });
+    box.querySelector(".hint").textContent = "打ち込んでいます…";
+    try {
+      const got = await api("/api/session/prefs", { s: card.session, p: card.pane, part, value: value === "general" ? "" : value });
+      const keep = view.sessionPrefs[key] = { ...(view.sessionPrefs[key] || {}), note: { text: got.note, at: Date.now() } };
+      if (got.applied && part === "effort") keep.effort = value === "general" ? "auto" : value;
+      setTimeout(refresh, 400);
+    } catch (e) { showError(e); }
+    box.dataset.sig = ""; paintSessionPrefs(box, current());
+  };
+  const now = card.model ? card.model.replace("claude-", "") : "";
+  const model = choose([["keep", now ? `${now}（いま）` : "変える…"], ["general", `Claude の設定どおり（${(view.claude && view.claude.model) || "既定"}）`],
+                        ...models.map(x => [x, x])], "keep", v => v !== "keep" && save("model", v));
+  const effort = choose([["keep", mine.effort ? `${mine.effort}（ここで選んだ）` : "変える…"], ["general", "モデルの既定（auto）"],
+                         ...efforts.map(x => [x, x])], "keep", v => v !== "keep" && save("effort", v));
+  model.disabled = effort.disabled = busy;
+  box.replaceChildren(el("label", {}, "モデル ", model), el("label", {}, "考える深さ ", effort),
+    el("span", { className: "hint" }, note || (busy ? "作業中・返事待ちの間は変えられません" : "選ぶと、このセッションにすぐ効きます（ほかのセッションと全体の設定は変わりません）")));
 }
 
 // ---- 待っている質問・許可 ----
@@ -878,12 +917,20 @@ function setupNew() {
       const { folders, agents } = await api("/api/new");
       document.getElementById("folders").replaceChildren(...folders.map(f => el("option", { value: f })));
       form.agent.replaceChildren(...agents.map(a => el("option", { value: a }, a)));
+      const models = view.claude ? view.claude.choices.models : FALLBACK_MODELS;
+      const efforts = view.claude ? view.claude.choices.efforts : FALLBACK_EFFORTS;
+      form.model.replaceChildren(el("option", { value: "" }, `Claude の設定どおり（${(view.claude && view.claude.model) || "既定"}）`),
+                                 ...models.map(x => el("option", { value: x }, x)));
+      form.effort.replaceChildren(el("option", { value: "" }, `Claude の設定どおり（${(view.claude && view.claude.effort) || "既定"}）`),
+                                  ...efforts.map(x => el("option", { value: x }, x)));
+      claudeOnly();
     } catch (e) { newBox.querySelector(".result").textContent = e.message; }
     newBox.showModal();
     form.cwd.focus();
   });
   newBox.querySelector(".close").addEventListener("click", () => newBox.close());
-  form.agent.addEventListener("change", () => { form.remote.disabled = form.agent.value !== "claude"; });
+  const claudeOnly = () => { form.remote.disabled = form.model.disabled = form.effort.disabled = form.agent.value !== "claude"; };
+  form.agent.addEventListener("change", claudeOnly);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const result = newBox.querySelector(".result"), button = form.querySelector(".send");
@@ -891,7 +938,8 @@ function setupNew() {
     result.textContent = "起動しています（20秒ほど）…";
     try {
       const r = await api("/api/new", { cwd: form.cwd.value, name: form.name.value.trim(), agent: form.agent.value,
-                                        remote: form.remote.checked, message: form.message.value });
+                                        remote: form.remote.checked, message: form.message.value,
+                                        ...(form.agent.value === "claude" ? { model: form.model.value, effort: form.effort.value } : {}) });
       const said = { ready: r.sent ? "起動して、最初の文を送りました" : "起動しました",
                      trust: "起動しました。フォルダの信頼確認が出ているので、右の画面のキー（↓ と Enter）で答えてください",
                      timeout: "起動しましたが、入力を待つ画面になったか確かめられませんでした。右の画面を見てください" }[r.state];
