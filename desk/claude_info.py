@@ -89,6 +89,30 @@ class Info:
         self.ttl, self.at, self.cached, self.version = ttl, 0, None, ("", 0)
         self.lock = threading.Lock()
 
+    MODEL_KEYS = ("model", "effortLevel", "modelSettings")
+
+    def model_snapshot(self):
+        """全体の設定のモデルと考える深さ。/model・/effort はセッションの中から打っても全体の既定として保存するので、
+        会話の相手だけを変えたいときは、打ち込む前にこれを取り、あとで restore_models で戻す。"""
+        settings = load(os.path.join(CLAUDE, "settings.json"))
+        return {k: settings[k] for k in self.MODEL_KEYS if k in settings}
+
+    def restore_models(self, snapshot):
+        """モデルと考える深さだけを snapshot に戻す（ほかの項目は今のまま）。戻したら True。"""
+        path = os.path.join(CLAUDE, "settings.json")
+        with self.lock:
+            with open(path, encoding="utf-8") as f:
+                before = f.read()
+            settings = json.loads(before)
+            if {k: settings[k] for k in self.MODEL_KEYS if k in settings} == snapshot:
+                return False
+            for k in self.MODEL_KEYS:
+                settings.pop(k, None)
+            settings.update(snapshot)
+            write_settings(path, settings, before)
+            self.at = 0
+        return True
+
     def set(self, part, name, value):
         """画面で選んだ設定を ~/.claude/settings.json に書く。選べる値以外は断る。"""
         path = os.path.join(CLAUDE, "settings.json")
@@ -117,7 +141,7 @@ class Info:
                     per = settings.setdefault("modelSettings", {}).setdefault(name, {})
                     per["effortLevel"] = value
                     if not value:
-                        per.pop("effortLevel")
+                        per.pop("effortLevel", None)
                         if not per:
                             settings["modelSettings"].pop(name)
                         if not settings["modelSettings"]:

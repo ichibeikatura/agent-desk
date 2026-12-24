@@ -435,6 +435,12 @@ class ClaudeSetTest(unittest.TestCase):
         self.info.set("skill", "ndl", "on")
         self.info.set("mcp", "pw", True)
         self.assertEqual(json.loads(self.saved()), self.first)  # 戻すと元どおり
+        snap = self.info.model_snapshot()
+        self.info.set("model", "", "sonnet")
+        self.info.set("effort", "claude-opus-5-5", "high")
+        self.assertTrue(self.info.restore_models(snap))  # /model・/effort が書いた分だけを戻す
+        self.assertFalse(self.info.restore_models(snap))
+        self.assertEqual(json.loads(self.saved()), self.first)
         self.assertEqual(len(os.listdir(os.path.join(self.home, "backup"))) >= 1, True)
 
     def test_refuses(self):
@@ -451,8 +457,19 @@ class ManagerPrefsTest(unittest.TestCase):
             fake = mock.Mock()
             fake.info.read.return_value = {"choices": {"models": ["opus", "fable"]}}
             fake.manager_prefs = lambda: server.Desk.manager_prefs(fake)
+            fake.sessions.return_value = []
             self.assertEqual(fake.manager_prefs(), {"model": "", "effort": ""})
-            self.assertEqual(server.Desk.set_manager_prefs(fake, "fable", "xhigh"), {"model": "fable", "effort": "xhigh"})
+            self.assertEqual(server.Desk.set_manager_prefs(fake, "fable", "xhigh"),
+                             {"model": "fable", "effort": "xhigh", "applied": False, "note": ""})
+            fake.sessions.return_value = [server.MANAGER]
+            fake.cards.return_value = [{"session": server.MANAGER, "pane": "terminal_1", "state": "working"}]
+            self.assertIn("答えている途中", server.Desk.set_manager_prefs(fake, "opus", "xhigh")["note"])
+            fake.type_commands.assert_not_called()
+            fake.cards.return_value = [{"session": server.MANAGER, "pane": "terminal_1", "state": "idle"}]
+            fake.type_commands.return_value = (["/model fable"], [])
+            got = server.Desk.set_manager_prefs(fake, "fable", "xhigh")
+            fake.type_commands.assert_called_once_with(server.MANAGER, "terminal_1", ["/model fable"])
+            self.assertTrue(got["applied"])
             for model, effort in [("gpt", ""), ("", "huge")]:
                 with self.assertRaises(server.Problem):
                     server.Desk.set_manager_prefs(fake, model, effort)
@@ -463,6 +480,30 @@ class ManagerPrefsTest(unittest.TestCase):
             f.write('{"message":{"model":"claude-opus-5-5"}}\n{"message":{"model":"<synthetic>"}}\n{"message":{"model":"claude-fable-5-2"}}\n')
         self.assertEqual(server.model_in(f.name), "claude-fable-5-2")
         os.remove(f.name)
+
+
+class ManagerApplyTest(unittest.TestCase):
+    def test_commands(self):
+        none = {"model": "", "effort": ""}
+        self.assertEqual(server.prefs_commands(none, {"model": "sonnet", "effort": "high"}), ["/model sonnet", "/effort high"])
+        self.assertEqual(server.prefs_commands({"model": "sonnet", "effort": "high"}, none, "opus"), ["/model opus", "/effort auto"])
+        self.assertEqual(server.prefs_commands({"model": "sonnet", "effort": ""}, none), ["/model default"])
+        self.assertEqual(server.prefs_commands(none, none), [])
+
+    def test_type_cancels_dialog_and_restores(self):
+        ready = "─" * 20 + "\n❯ \n" + "─" * 20
+        dialog = "  Switch to Fable 5.2?\n  ❯ No, keep my current model\n  enter to confirm · esc to cancel"
+        fake = mock.Mock()
+        fake.screen.side_effect = [dialog, ready]
+        fake.info.model_snapshot.return_value = {"model": "opus"}
+        fake.info.restore_models.return_value = True
+        with mock.patch.object(server, "COMMAND_GAP", 0), mock.patch.object(server.time, "sleep"):
+            done, notes = server.Desk.type_commands(fake, "desk-manager", "terminal_1", ["/model fable", "/effort high"])
+        self.assertEqual(done, ["/effort high"])
+        fake.key.assert_called_once_with("desk-manager", "terminal_1", "esc")
+        self.assertIn("Switch to Fable 5.2?", notes[0])
+        fake.info.restore_models.assert_called_once_with({"model": "opus"})
+        self.assertIn("元に戻しました", notes[-1])
 
 
 if __name__ == "__main__":

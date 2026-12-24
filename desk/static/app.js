@@ -261,20 +261,27 @@ function paintManagerPrefs(manager) {
   const m = view.manager, p = m.prefs || { model: "", effort: "" };
   const models = view.claude ? view.claude.choices.models : FALLBACK_MODELS;
   const efforts = view.claude ? view.claude.choices.efforts : FALLBACK_EFFORTS;
-  const sig = JSON.stringify([p, models, m.running, m.modelNow]);
+  const note = view.prefsNote && Date.now() - view.prefsNote.at < 60000 ? view.prefsNote.text : "";
+  const sig = JSON.stringify([p, models, m.running, m.modelNow, note]);
   if (box.dataset.sig === sig || box.contains(document.activeElement)) return;
   box.dataset.sig = sig;
   const save = async (model, effort) => {
     showError("");
-    try { m.prefs = await api("/api/manager/prefs", { model, effort }); box.dataset.sig = ""; paintManagerPrefs(true); }
+    box.querySelectorAll("select").forEach(s => { s.disabled = true; });
+    try {
+      const got = await api("/api/manager/prefs", { model, effort });
+      m.prefs = { model: got.model, effort: got.effort };
+      view.prefsNote = { text: got.note || (m.running ? "" : "次に「会話を始める」ときから効きます"), at: Date.now() };
+      box.dataset.sig = ""; paintManagerPrefs(true);
+    }
     catch (e) { showError(e); box.dataset.sig = ""; paintManagerPrefs(true); }
   };
   const general = view.claude ? `（Claude の設定：${view.claude.model || "既定"}・${view.claude.effort || "既定"}）` : "";
   box.replaceChildren(
     el("label", {}, "モデル ", choose([["", "Claude の設定どおり"], ...models.map(x => [x, x])], p.model, v => save(v, p.effort))),
     el("label", {}, "考える深さ ", choose([["", "Claude の設定どおり"], ...efforts.map(x => [x, x])], p.effort, v => save(p.model, v))),
-    el("span", { className: "hint" }, (m.running ? (m.modelNow ? `いまは ${m.modelNow.replace("claude-", "")} で動いています。` : "") +
-      "変えたものは、終えて「会話を始める」から効きます" : "次に「会話を始める」ときから効きます") + general));
+    el("span", { className: "hint" }, note || ((m.running ? (m.modelNow ? `いまは ${m.modelNow.replace("claude-", "")} で動いています。` : "") +
+      "変えると、手が空いていればいまの会話にもすぐ効きます" : "次に「会話を始める」ときから効きます") + general)));
 }
 
 // ---- 待っている質問・許可 ----

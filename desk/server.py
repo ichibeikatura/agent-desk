@@ -17,6 +17,7 @@ STATIC = os.path.join(HERE, "static")
 AGENTS = ("claude", "codex", "agy")
 MANAGER = "desk-manager"  # まとめ役のセッション（カードには出さず、会話欄に出す）
 MANAGER_HOME = os.path.join(os.path.dirname(HERE), "manager")
+COMMAND_GAP = 1.5  # /model と /effort を続けて打ち込むときの間
 MANAGER_PREFS = os.path.expanduser("~/.local/state/agent-desk/manager.json")  # 会話の相手を起動するときのモデルと考える深さ
 HOME = os.path.expanduser("~")
 SEARCH = [os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
@@ -39,6 +40,17 @@ def log_request(agent, day=None):
     """終える前にエージェントに送る作業ログの依頼（zellij-send の Q と同じ文）。"""
     return ("%s%s に書いて。ファイルが無ければ作り、あれば末尾に足す。%s には書かないで。"
             % (LOG_REQUEST, time.strftime(LOG_FILE, day or time.localtime()), RULE_FILE.get(agent, "AGENTS.md")))
+
+
+def prefs_commands(before, after, general_model=""):
+    """会話の相手の設定が変わったときに打ち込む /model・/effort。空は「Claude の設定どおり」：
+    モデルは settings.json の model（無ければ default）、考える深さは auto（そのモデルの既定）に戻す。"""
+    commands = []
+    if before["model"] != after["model"]:
+        commands.append("/model " + (after["model"] or general_model or "default"))
+    if before["effort"] != after["effort"]:
+        commands.append("/effort " + (after["effort"] or "auto"))
+    return commands
 
 
 def model_in(transcript, tail=512 * 1024):
@@ -381,15 +393,54 @@ class Desk:
         return {"model": str(prefs.get("model") or ""), "effort": str(prefs.get("effort") or "")}
 
     def set_manager_prefs(self, model, effort):
-        """会話の相手のモデルと考える深さ（空なら Claude Code の設定どおり）。次に起動したときから効く。"""
-        if model and model not in self.info.read()["choices"]["models"]:
+        """会話の相手のモデルと考える深さ（空なら Claude Code の設定どおり）。起動するときに渡し、
+        動いていて手が空いていれば /model・/effort を打ち込んで今すぐ効かせる（CLAUDE.md で決めた例外）。"""
+        general = self.info.read()
+        if model and model not in general["choices"]["models"]:
             raise Problem("選べないモデルです：%s" % model)
         if effort and effort not in claude_info.EFFORTS:
             raise Problem("選べない考える深さです：%s" % effort)
+        before = self.manager_prefs()
         os.makedirs(os.path.dirname(MANAGER_PREFS), exist_ok=True)
         with open(MANAGER_PREFS, "w", encoding="utf-8") as f:
             json.dump({"model": model, "effort": effort}, f, ensure_ascii=False)
-        return self.manager_prefs()
+        prefs = self.manager_prefs()
+        commands = prefs_commands(before, prefs, general.get("model", ""))
+        prefs["applied"], prefs["note"] = False, ""
+        if not commands or MANAGER not in self.sessions():
+            return prefs
+        card = next((c for c in self.cards(include_manager=True) if c["session"] == MANAGER), None)
+        if not card:
+            return prefs
+        if card["state"] in ("working", "asking", "permission"):
+            prefs["note"] = "会話の相手が答えている途中か返事を待っているので、いまは変えていません。次に起動したときから効きます"
+            return prefs
+        done, notes = self.type_commands(MANAGER, card["pane"], commands)
+        prefs["applied"] = bool(done)
+        prefs["note"] = "".join(["いまの会話にも %s を打ち込みました。" % "・".join(done) if done else ""] + notes)
+        return prefs
+
+    def type_commands(self, session, pane, commands):
+        """/model・/effort を1つずつ打ち込む。確認の画面が出たら Esc で取り消す（自分で出した画面なので）。
+        これらは全体の既定としても保存されるので、打つ前の全体の設定に戻す。"""
+        snapshot = self.info.model_snapshot()
+        done, notes = [], []
+        try:
+            for command in commands:
+                self.send(session, pane, command, guard=True)
+                time.sleep(COMMAND_GAP)  # 済むのを待つ
+                screen = self.screen(session, pane)
+                if launch.screen_state(screen) == "ready":
+                    done.append(command)
+                    continue
+                self.key(session, pane, "esc")
+                time.sleep(1)
+                asked = next((l.strip() for l in screen.splitlines() if l.strip().endswith("?")), "")
+                notes.append("%s は確認の画面%sが出たので、取り消しました。" % (command, "（%s）" % asked if asked else ""))
+        finally:
+            if self.info.restore_models(snapshot):
+                notes.append("全体の設定（~/.claude/settings.json）のモデルと考える深さは、元に戻しました。")
+        return done, notes
 
     def start_manager(self):
         if MANAGER in self.sessions():
