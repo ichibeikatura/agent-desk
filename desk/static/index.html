@@ -67,6 +67,7 @@
         <button type="button" data-tab="history">履歴</button>
       </div>
       <button type="button" class="open-diff">変更</button>
+      <button type="button" class="same-place" title="同じフォルダに、もう1つ作業を始める">＋ 同じ場所</button>
       <button type="button" class="start" hidden>会話を始める</button>
       <button type="button" class="quit">終える</button>
     </div>
@@ -108,6 +109,9 @@
         <button class="send" type="button">送る</button>
         <button class="esc" type="button" title="今していることを止める（Esc）">中断</button>
         <button class="slash" type="button" title="スラッシュコマンドを選ぶ（キーは /）">/ コマンド</button>
+        <span class="phrases"></span>
+        <span class="grow"></span>
+        <select class="sent" title="返事の欄が空のときの ↑ でも、前に送った文を出せる"></select>
       </div>
     </div>
     <div class="error"></div>

@@ -538,6 +538,11 @@ BODY（連想リスト）があれば POST。RETRIED は合言葉を取り直し
             ((< s 3600) (format "%d分" (/ s 60)))
             (t (format "%d時間%d分" (/ s 3600) (/ (% s 3600) 60)))))))
 
+(defun agent-desk--still (card)
+  "CARD が作業中なのに、しばらく動きがなければ、その時間。"
+  (let ((still (or (alist-get 'still card) 0)))
+    (if (zerop still) "" (format "（動きなし %s）" (agent-desk--elapsed still)))))
+
 (defun agent-desk--right (text)
   "TEXT を窓の右端にそろえる。"
   (concat (propertize " " 'display `(space :align-to (- right ,(1+ (string-width text))))) text))
@@ -1317,7 +1322,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
         (concat (agent-desk--face (format " %s " (nth 2 info)) (nth 3 info) '(:inverse-video t :weight bold)) " "
                 (agent-desk--face (if (eq kind 'manager) "いま動いているもの" (alist-get 'session card)) 'agent-desk-bright)
                 (agent-desk--face (format "  %s %s" (if (and (eq kind 'manager) (eq (car info) 'working)) "答えています" (nth 1 info))
-                                          (agent-desk--elapsed (alist-get 'since card)))
+                                          (concat (agent-desk--elapsed (alist-get 'since card)) (agent-desk--still card)))
                                   (nth 3 info))))
        ('manager (funcall plain "TALK" "いま動いているもの"))
        (_ (agent-desk--face " ---- " 'agent-desk-dim)))
@@ -1615,6 +1620,23 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
          (rest (cdr (member agent-desk--selected keys))))
     (if keys (agent-desk--select (or (car rest) (car keys))) (message "返事を待っているエージェントはありません"))))
 
+(defun agent-desk--place-p ()
+  "agent-desk の窓（返事などの窓も）にいるか。"
+  (derived-mode-p 'agent-desk-tree-mode 'agent-desk-view-mode 'agent-desk-reply-mode 'agent-desk-text-mode 'agent-desk-diff-mode))
+
+;;;###autoload
+(defun agent-desk-next-agent ()
+  "どこからでも、次のエージェントへ。agent-desk の外で呼ぶと、最後に選んでいたものを出す。
+中で呼ぶと、名前の順に次へ移る（ツリーの並びは状態で変わるので、名前の順に一巡する）。"
+  (interactive)
+  (if (not (agent-desk--place-p)) (agent-desk)
+    (let* ((keys (sort (mapcar #'agent-desk--key agent-desk--cards) #'string<))
+           (next (or (seq-find (lambda (key) (string< (or agent-desk--selected "") key)) keys) (car keys))))
+      (unless keys (user-error "動いているエージェントはありません"))
+      (when (derived-mode-p 'agent-desk-reply-mode) (agent-desk-reply-close)) ; 書きかけは残る
+      (agent-desk--select (if (eq (agent-desk--kind) 'session) next (car keys)))
+      (message "[%d/%d] %s" (1+ (seq-position keys agent-desk--selected)) (length keys) (agent-desk--name (agent-desk--current))))))
+
 (defun agent-desk-talk ()
   "会話（いま動いているもの）を選ぶ。"
   (interactive)
@@ -1825,8 +1847,9 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
      ("TAB" "左：節を畳む・開く／右：次の札へ") ("RET" "左：右の窓へ／右：札を押す・返事を開く"))
     ("見る" ("s" "今の画面") ("h" "履歴（会話では、話した中身）") ("d" "変更") ("w" "折り返しの入り切り") ("g" "取り直す・サーバーを起動する"))
     ("答える" ("r" "返事を書く・会話で話す（C-c C-c か Shift+Enter で送る）") ("1-9" "質問・許可の選択肢に答える") ("k" "直接操作：打った字とキーを全部そのまま届ける（C-g で戻る。C-o で日本語）") ("/" "スラッシュコマンドを選ぶ") ("i" "中断（Esc）"))
-    ("動かす" ("c" "新しい作業を始める") ("Q" "終える（作業ログを書かせるか選ぶ）") ("m e" "モデル・考える深さを変える") ("T" "状況を整理させる（AI、1〜2分）"))
+    ("動かす" ("c" "新しい作業を始める") ("+" "同じ場所にもう1つ始める") ("R" "決定事項の記録を頼む（文を直してから送る）") ("Q" "終える（作業ログを書かせるか選ぶ）") ("m e" "モデル・考える深さを変える") ("T" "状況を整理させる（AI、1〜2分）"))
     ("画面" ("t" "次のテーマ（C-u t で名前から選ぶ）") ("b" "通知の入り切り") ("z" "zellij-send の黒板") ("o" "ブラウザで開く") ("q" "閉じる"))
+    ("返事の中" ("M-p M-n" "前に送った文をたどる") ("M-r" "前に送った文から選ぶ") ("C-c C-r" "決定事項の記録を頼む文を入れる") ("C-c C-k" "閉じる（書きかけは残る）"))
     ("変更の中" ("m" "行かファイルにメモ") ("M" "メモを全部消す") ("C-c C-c" "メモを返事にまとめる") ("TAB" "ファイルを畳む・開く") ("RET" "ファイルを開く") ("s q" "戻る")))
   "キーの一覧。")
 
@@ -2202,8 +2225,87 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
     (define-key map (kbd "S-<return>") #'agent-desk-reply-send)
     (define-key map (kbd "s-<return>") #'agent-desk-reply-send)
     (define-key map (kbd "C-c C-k") #'agent-desk-reply-close)
+    (define-key map (kbd "M-p") #'agent-desk-sent-previous)
+    (define-key map (kbd "M-n") #'agent-desk-sent-next)
+    (define-key map (kbd "M-r") #'agent-desk-sent-choose)
+    (define-key map (kbd "C-c C-r") #'agent-desk-reply-record)
     map)
   "返事を書くバッファのキー。")
+
+;; 前に送った文と決まった頼みごとは、サーバーが持つ（ブラウザで送った文も出る）
+(defvar-local agent-desk--sent nil "前に送った文（新しい順）。まだ読んでいなければ nil、なければ `none'。")
+(defvar-local agent-desk--sent-at nil "たどっている位置（0 がいちばん新しい）。たどっていなければ nil。")
+(defvar-local agent-desk--sent-draft "" "たどり始める前に書いてあった文。")
+
+(defun agent-desk--with-reply (then)
+  "このバッファの相手の /api/reply を読み、THEN に渡す。このバッファで、通信の受け取りを抜けてから呼ぶ。"
+  (let ((buffer (current-buffer)))
+    (agent-desk--api (concat "/api/reply?" (agent-desk--query agent-desk--card)) nil
+                     (lambda (data)
+                       (run-at-time 0 nil (lambda () (when (buffer-live-p buffer) (with-current-buffer buffer (funcall then data)))))))))
+
+(defun agent-desk--with-sent (then)
+  "前に送った文を読んでから、THEN を呼ぶ。"
+  (if agent-desk--sent (funcall then)
+    (agent-desk--with-reply (lambda (data)
+                              (setq agent-desk--sent (or (alist-get 'sent data) 'none))
+                              (funcall then)))))
+
+(defun agent-desk--put-reply (text)
+  "書いてある文を TEXT に替える。"
+  (erase-buffer)
+  (insert text))
+
+(defun agent-desk--walk-sent (step)
+  "前に送った文を STEP だけたどる。正なら古いほうへ。書き換えていたら、いまの文からたどり直す。"
+  (agent-desk--with-sent
+   (lambda ()
+     (when (eq agent-desk--sent 'none) (user-error "前に送った文はありません"))
+     (unless (and agent-desk--sent-at (equal (buffer-string) (nth agent-desk--sent-at agent-desk--sent)))
+       (setq agent-desk--sent-at nil agent-desk--sent-draft (buffer-string)))
+     (let ((to (+ (or agent-desk--sent-at -1) step)))
+       (cond ((< to -1) (message "いちばん新しいところです"))
+             ((>= to (length agent-desk--sent)) (message "これより古い文はありません"))
+             ((= to -1) (setq agent-desk--sent-at nil) (agent-desk--put-reply agent-desk--sent-draft))
+             (t (setq agent-desk--sent-at to)
+                (agent-desk--put-reply (nth to agent-desk--sent))
+                (message "前に送った文 %d/%d" (1+ to) (length agent-desk--sent))))))))
+
+(defun agent-desk-sent-previous ()
+  "1つ前に送った文を出す。"
+  (interactive)
+  (agent-desk--walk-sent 1))
+
+(defun agent-desk-sent-next ()
+  "1つ後に送った文を出す。いちばん新しいところの次は、書きかけの文に戻る。"
+  (interactive)
+  (agent-desk--walk-sent -1))
+
+(defun agent-desk-sent-choose ()
+  "前に送った文を選んで、カーソルのところに入れる。"
+  (interactive)
+  (agent-desk--with-sent
+   (lambda ()
+     (when (eq agent-desk--sent 'none) (user-error "前に送った文はありません"))
+     (let ((index -1))
+       (insert (agent-desk--choose "前に送った文："
+                                   (mapcar (lambda (text) (cons (format "%d. %s" (1+ (cl-incf index)) (agent-desk--cut (agent-desk--one-line text) 80)) text))
+                                           agent-desk--sent)))))))
+
+(defun agent-desk-reply-record ()
+  "決まった頼みごと（決定事項を CLAUDE.md に記録する）を、書いてある文の後ろに入れる。直してから送る。"
+  (interactive)
+  (agent-desk--with-reply
+   (lambda (data)
+     (goto-char (point-max))
+     (unless (bolp) (insert "\n"))
+     (insert (alist-get 'text (car (alist-get 'phrases data)))))))
+
+(defun agent-desk-record ()
+  "選んでいるセッションへの返事に、決定事項の記録を頼む文を入れて開く。"
+  (interactive)
+  (agent-desk--open-reply (agent-desk--current-or-error))
+  (agent-desk-reply-record))
 
 (define-derived-mode agent-desk-reply-mode text-mode "Desk-Reply"
   "返事を書く。閉じても書きかけは残る。"
@@ -2226,7 +2328,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
   (let* ((session (agent-desk--name card)) (main (agent-desk--main-window)) (buffer (agent-desk--draft card text)))
     (with-current-buffer buffer
       (setq header-line-format (concat (agent-desk--face " TRANSMIT " 'agent-desk-key) (agent-desk--face (concat " → " (string-replace "%" "%%" session)) 'agent-desk-bright)
-                                       (agent-desk--face "   C-c C-c / S-RET 送る   C-c C-k 閉じる（書きかけは残る）" 'agent-desk-dim))))
+                                       (agent-desk--face "   C-c C-c / S-RET 送る   C-c C-k 閉じる（書きかけは残る）   M-p M-n M-r 前に送った文   C-c C-r 記録を頼む" 'agent-desk-dim))))
     (when main (select-window main))
     (select-window (or (get-buffer-window buffer)
                        (display-buffer buffer '((display-buffer-below-selected) (window-height . 10)))))
@@ -2271,7 +2373,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
        (lambda (_)
          (when (buffer-live-p buffer)
            (with-current-buffer buffer
-             (setq agent-desk--sending nil)
+             (setq agent-desk--sending nil agent-desk--sent nil agent-desk--sent-at nil)
              (when (= tick (buffer-chars-modified-tick)) ; 送っている間に書き足した文は消さない
                (erase-buffer)
                (agent-desk--close-reply-window buffer))))
@@ -2364,6 +2466,16 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
            (_ (agent-desk--choose-pref key "Claude の設定どおり")))))
     (setf (alist-get key agent-desk--form) value)
     (agent-desk--form-draw)))
+
+(defun agent-desk-new-here ()
+  "選んでいるセッションと同じフォルダに、もう1つ作業を始める。"
+  (interactive)
+  (let ((place (alist-get 'place (if (eq (agent-desk--kind) 'session) (agent-desk--current-or-error)
+                                   (user-error "左でエージェントを選んでください")))))
+    (agent-desk-new)
+    (with-current-buffer "*desk:new*"
+      (setf (alist-get 'cwd agent-desk--form) place)
+      (agent-desk--form-draw))))
 
 (defun agent-desk-new ()
   "新しい作業を始める：フォルダを選び、最初に頼むことを書く。"
@@ -2626,7 +2738,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
                    '(("n" . agent-desk-next) ("p" . agent-desk-previous) ("N" . agent-desk-next-waiting)
                      ("s" . agent-desk-screen) ("h" . agent-desk-history) ("d" . agent-desk-diff)
                      ("r" . agent-desk-reply) ("i" . agent-desk-interrupt) ("k" . agent-desk-keys) ("g" . agent-desk-refresh)
-                     ("/" . agent-desk-command) ("a" . agent-desk-talk) ("v" . agent-desk-overview) ("u" . agent-desk-claude) ("c" . agent-desk-new)
+                     ("/" . agent-desk-command) ("a" . agent-desk-talk) ("v" . agent-desk-overview) ("u" . agent-desk-claude) ("c" . agent-desk-new) ("+" . agent-desk-new-here) ("R" . agent-desk-record)
                      ("m" . agent-desk-set-model) ("e" . agent-desk-set-effort) ("Q" . agent-desk-end-session) ("T" . agent-desk-tidy)
                      ("t" . agent-desk-switch-theme) ("b" . agent-desk-toggle-notify)
                      ("w" . agent-desk-toggle-wrap) ("z" . agent-desk-zellij-send) ("o" . agent-desk-browse)

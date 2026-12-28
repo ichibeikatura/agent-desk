@@ -107,6 +107,8 @@ class ServerTest(unittest.TestCase):
         desk = mock.Mock(spec=server.Desk)
         desk.cards.return_value = []
         desk.quit_report.return_value = {}
+        desk.sent = mock.Mock(spec=store.Sent)
+        desk.sent.read.return_value = {"a": ["前の文"]}
         server.Handler.desk, server.Handler.token = desk, "secret"
         self.httpd = server.http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         server.Handler.port = self.port = self.httpd.server_address[1]
@@ -138,6 +140,14 @@ class ServerTest(unittest.TestCase):
         status, _ = self.ask("POST", "/api/send", {"X-Desk-Token": "secret"}, json.dumps({"s": "a", "p": "terminal_1", "text": "はい"}))
         self.assertEqual(status, 200)
         self.desk.send.assert_called_once_with("a", "terminal_1", "はい")
+        self.desk.sent.add.assert_called_once_with("a", "はい", self.desk.sessions())
+        self.desk.send.side_effect = server.Problem("だめ")  # 送れなかった文は覚えない
+        self.ask("POST", "/api/send", {"X-Desk-Token": "secret"}, json.dumps({"s": "a", "p": "terminal_1", "text": "いいえ"}))
+        self.assertEqual(self.desk.sent.add.call_count, 1)
+
+    def test_reply(self):
+        got = json.loads(self.ask("GET", "/api/reply?s=a&p=terminal_1", {"X-Desk-Token": "secret"})[1])
+        self.assertEqual((got["sent"], got["phrases"][0]["text"]), (["前の文"], server.RECORD_REQUEST))
 
 
 class KeyTest(unittest.TestCase):
@@ -644,6 +654,31 @@ class CommandTest(unittest.TestCase):
             z.assert_not_called()
             desk.send("a", "terminal_1", "/model opus", chosen=True)
             self.assertEqual(z.call_count, 2)
+
+
+class SentTest(unittest.TestCase):
+    def test_sent(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        sent = store.Sent(os.path.join(root, "x", "sent.json"))
+        self.assertEqual(sent.read(), {})
+        for text in ("一", "二", "一"):
+            sent.add("a", text, ["a", "b"])
+        self.assertEqual(sent.read(), {"a": ["一", "二"]})
+        self.assertEqual(os.stat(sent.path).st_mode & 0o777, 0o600)
+        for i in range(60):
+            sent.add("b", str(i), ["b"])  # a はもうない
+        self.assertEqual((list(sent.read()), len(sent.read()["b"]), sent.read()["b"][0]), (["b"], 50, "59"))
+
+    def test_still(self):
+        card = {"state": "working", "transcript": ""}
+        self.assertEqual(store.still_since(card, [{"t": 1000}], 1100), 0)
+        self.assertEqual(store.still_since(card, [{"t": 1000}], 1300), 1000)
+        self.assertEqual(store.still_since(card, [], 1300), 0)  # 記録がなければ言わない
+        self.assertEqual(store.still_since({**card, "state": "done"}, [{"t": 1000}], 9000), 0)
+        with tempfile.NamedTemporaryFile() as f:
+            os.utime(f.name, (1250, 1250))
+            self.assertEqual(store.still_since({**card, "transcript": f.name}, [{"t": 1000}], 1300), 0)
 
 
 class SessionPrefsTest(unittest.TestCase):

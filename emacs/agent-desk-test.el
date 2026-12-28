@@ -425,6 +425,46 @@
       (agent-desk-new-create)
       (should (equal (cdr (pop sent)) '((cwd . "~/a") (name . "") (remote . :false) (message . "一行目\n二行目") (model . "opus") (effort . "")))))))
 
+(ert-deftest agent-desk-sent-walk ()
+  (with-temp-buffer
+    (agent-desk-reply-mode)
+    (setq agent-desk--card (agent-desk-test--card "a" "done") agent-desk--sent '("新" "中" "古"))
+    (insert "書きかけ")
+    (agent-desk-sent-next)
+    (should (equal (buffer-string) "書きかけ"))
+    (agent-desk-sent-previous) (agent-desk-sent-previous)
+    (should (equal (buffer-string) "中"))
+    (dotimes (_ 4) (agent-desk-sent-previous))
+    (should (equal (buffer-string) "古"))
+    (dotimes (_ 3) (agent-desk-sent-next))
+    (should (equal (buffer-string) "書きかけ"))
+    (agent-desk-sent-previous)
+    (insert "に足す") ; 書き換えたら、そこからたどり直す
+    (agent-desk-sent-previous) (agent-desk-sent-next)
+    (should (equal (buffer-string) "新に足す"))
+    (setq agent-desk--sent 'none)
+    (should-error (agent-desk-sent-previous) :type 'user-error)))
+
+(ert-deftest agent-desk-next-agent-goes-round ()
+  (agent-desk-test--with-desk
+    (let (opened)
+      (cl-letf (((symbol-function 'agent-desk) (lambda () (setq opened t)))
+                ((symbol-function 'agent-desk--select) (lambda (key &optional _) (setq agent-desk--selected key))))
+        (with-temp-buffer
+          (agent-desk-next-agent) ; 外からは、最後に選んでいたものを出すだけ
+          (should opened)
+          (should (equal agent-desk--selected "manager"))
+          (agent-desk-view-mode)
+          (should (equal (mapcar (lambda (_) (agent-desk-next-agent) agent-desk--selected) '(1 2 3)) '("one terminal_1" "two terminal_1" "one terminal_1")))
+          (setq agent-desk--cards nil)
+          (should-error (agent-desk-next-agent) :type 'user-error))))))
+
+(ert-deftest agent-desk-still-text ()
+  (let ((agent-desk--offset 0))
+    (should (equal (agent-desk--still (agent-desk-test--card "a" "working" '(still . 0))) ""))
+    (should (equal (agent-desk--still (agent-desk-test--card "a" "working")) ""))
+    (should (string-match-p "動きなし 5分" (agent-desk--still (agent-desk-test--card "a" "working" (cons 'still (- (float-time) 301))))))))
+
 (ert-deftest agent-desk-notify-changes ()
   (agent-desk-test--with-desk
     (let* ((told nil) (agent-desk-notify-function (lambda (title body) (push (cons title body) told)))

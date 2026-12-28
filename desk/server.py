@@ -27,6 +27,10 @@ IDLE_STOP = 600  # 画面からの問い合わせがこれだけ（秒）途絶�
 QUIT_LOG_WAIT = 180  # 終える前に書かせた作業ログを待つ上限（zellij-send-quit-log-timeout と同じ）
 EXIT_WAIT = 10  # /exit のあとエージェントが落ちるのを待つ上限（zellij-send-quit-timeout と同じ）
 LOG_FILE = ".zellij-send/worklog-%Y-%m-%d.md"  # zellij-send-progress-log-file と同じ
+# 決定事項の記録を頼む文（zellij-send の s と同じ文）。追記だと、頼むたびに CLAUDE.md が伸びて文脈を食うので、更新として頼む
+RECORD_REQUEST = ("ここまでの作業で決まった恒久的なこと（動かせない制約・設計判断とその理由・禁止事項）だけを CLAUDE.md に反映して。"
+                  "追記ではなく更新として扱うこと: 既存の記述と重なる内容はその箇所を書き直してまとめ、古くなった記述は消す。"
+                  "作業の経過・やったことの時系列・TODO の消化記録は書かない。")
 LOG_REQUEST = "ここまでの作業ログ（やったこと・途中の判断・未解決の点）を "
 # 数字はキー1つで `write` し、Enter を足さない（zellij-send の実測、2026-12-15、Claude Code v2.1.347 / zellij 0.46.1）：
 #   Bash の許可・AskUserQuestion の単一選択はその番号で確定、複数選択はチェックの切り替え。
@@ -101,6 +105,7 @@ def zellij(*args, timeout=5):
 class Desk:
     def __init__(self):
         self.events = store.Events()
+        self.sent = store.Sent()
         self.lock = threading.Lock()  # 打ち込みを1つずつにする
         self.reading = threading.Lock()  # 記録の読み込みを1つずつにする
         self.titles = {}  # 会話記録 → (更新時刻, 題名)
@@ -573,7 +578,8 @@ class Desk:
             except (Problem, ValueError, subprocess.TimeoutExpired):
                 continue
             for p in panes:
-                card = store.state_of(self.events.of(session, p["pane"]), p["program"])
+                events = self.events.of(session, p["pane"])
+                card = store.state_of(events, p["program"])
                 work = card["cwd"]  # hook の記録の cwd：いま実際に触っているところ
                 cwd = p["cwd"] or card["cwd"]  # 起動したフォルダ（hook の cwd は作業中に移ることがある）
                 transcript = card["transcript"] or store.guess_transcript(cwd)
@@ -581,6 +587,7 @@ class Desk:
                             guessed=not card["transcript"] and bool(transcript),
                             summary=(p["program"] or {}).get("msg") or "", title=self.title(transcript) if transcript else "",
                             model=self.model(transcript) if transcript else "")
+                card["still"] = store.still_since(card, events, time.time())
                 cards.append(card)
         return cards
 
@@ -645,6 +652,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if url.path == "/api/screen":
                 screen = self.desk.screen(q["s"], q["p"], min(int(q.get("n") or 60), 400))
                 return self.reply(200, {"screen": screen, "options": store.screen_options(screen), "state": launch.screen_state(screen)})
+            if url.path == "/api/reply":  # 返事の窓で使うもの：前に送った文（新しい順）と、決まった頼みごと
+                return self.reply(200, {"sent": self.desk.sent.read().get(q["s"], []),
+                                        "phrases": [{"name": "決定事項の記録を頼む", "text": RECORD_REQUEST}]})
             if url.path == "/api/commands":
                 return self.reply(200, {"commands": self.desk.commands(q["s"], q["p"])})
             if url.path == "/api/history":
@@ -680,6 +690,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             given = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20)))
             if self.path == "/api/send":
                 self.desk.send(given["s"], given["p"], given["text"])
+                self.desk.sent.add(given["s"], given["text"], self.desk.sessions())
             elif self.path == "/api/command":
                 return self.reply(200, self.desk.command(given["s"], given["p"], given["name"], bool(given.get("confirmed"))))
             elif self.path == "/api/key":

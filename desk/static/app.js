@@ -53,6 +53,9 @@ function elapsed(since) {
   return Math.floor(s / 3600) + "時間" + Math.floor((s % 3600) / 60) + "分";
 }
 
+// 作業中なのに、しばらく動きがない（詰まっているかもしれない）
+const stillText = (card) => card.still ? `（動きなし ${elapsed(card.still)}）` : "";
+
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -118,7 +121,7 @@ function paintNode(node, card, label, quitting) {
   node.className = "node " + (card ? card.state : "off") + (node.dataset.key === view.key ? " selected" : "") +
                    (node.classList.contains("root") ? " root" : "") + (quitting ? " quitting" : "");
   node.querySelector(".label").textContent = label;
-  node.querySelector(".elapsed").textContent = quitting ? "終了中" : card ? (ORDER[card.state] === 0 ? LABEL[card.state] + " " : "") + elapsed(card.since) : "";
+  node.querySelector(".elapsed").textContent = quitting ? "終了中" : card ? (ORDER[card.state] === 0 ? LABEL[card.state] + " " : "") + elapsed(card.since) + stillText(card) : "";
   node.querySelector(".line2").textContent = cut(nowLine(card), 80);
 }
 
@@ -231,12 +234,13 @@ function paintDetail() {
   $(".badge").textContent = manager ? (card && card.state === "working" ? "答えています" : "会話")
     : card ? LABEL[card.state] || card.state : !view.loaded ? "読んでいます" : "なし";
   $(".name").textContent = manager ? "いま動いているもの" : view.key.replace(" terminal_1", "").replace(" terminal_", " #");
-  $(".elapsed").textContent = card && !manager ? elapsed(card.since) : "";
+  $(".elapsed").textContent = card && !manager ? elapsed(card.since) + stillText(card) : "";
   $(".title").textContent = card && !manager ? card.title : "";
   $(".place").textContent = card && !manager ? card.place + (card.source === "none" ? "  記録なし" : "") : "";
   $(".now").textContent = card && card.state === "working" ? (card.doing || card.summary || "") :
                           card && card.state === "done" && !manager ? cut(card.last || card.summary, 400) : "";
-  $(".open-diff").hidden = manager || !card;
+  $(".open-diff").hidden = $(".same-place").hidden = manager || !card;
+  loadReply();
   $(".start").hidden = !manager || view.manager.running || !view.loaded;
   $(".quit").hidden = !card || (quit && !quit.end);
   $(".quick").hidden = !manager;
@@ -248,7 +252,8 @@ function paintDetail() {
   const gone = $(".gone");
   gone.hidden = !!card || manager || !view.loaded;
   gone.textContent = card || manager ? "" : quit && quit.end && !quit.error ? "このセッションは終えました。" : "このセッションはもうありません。";
-  if (!card && !manager) detail.querySelectorAll(".body .pane:not(.gone)").forEach(p => { p.hidden = true; });
+  // 描くたびに決め直す（一覧が届く前や、いなくなって戻ったときに、隠れたままにしない）
+  detail.querySelectorAll(".body .pane:not(.gone)").forEach(p => { p.hidden = !gone.hidden || !p.classList.contains(view.tab); });
   if (!card) stopLive();
   $(".live-on").disabled = !card;
   if (manager && view.manager.error) showError(view.manager.error);
@@ -935,14 +940,68 @@ function setupCommands() {
   });
 }
 
+// ---- 前に送った文と、決まった頼みごと ----
+
+const reply = { key: null, sent: [], at: -1, draft: "" };  // at は、たどっている位置（0 がいちばん新しい。-1 はたどっていない）
+
+async function loadReply(again) {
+  const card = current();
+  if (!card || (reply.key === view.key && !again)) return;
+  const key = view.key;
+  Object.assign(reply, { key, at: -1, draft: "" }, reply.key === key ? {} : { sent: [] });
+  paintSent();
+  try {
+    const got = await api(`/api/reply?${q(card)}`);
+    if (key !== view.key) return;
+    reply.sent = got.sent;
+    paintSent();
+    $(".phrases").replaceChildren(...got.phrases.map(p => el("button", { type: "button", title: "決まった文を返事の欄に入れる（直してから送る）",
+      onclick: () => putReply($(".reply textarea").value.trim() ? $(".reply textarea").value.trimEnd() + "\n" + p.text : p.text) }, p.name)));
+  } catch (e) { reply.key = null; }  // 次に描くときに取り直す
+}
+
+function paintSent() {
+  const box = $(".sent");
+  box.hidden = !reply.sent.length;
+  box.replaceChildren(el("option", { value: "" }, "前に送った文…"), ...reply.sent.map((t, i) => el("option", { value: i }, cut(t.replace(/\s+/g, " "), 50))));
+}
+
+function putReply(text) {
+  const area = $(".reply textarea");
+  area.value = text;
+  area.focus();
+  area.setSelectionRange(text.length, text.length);
+}
+
+function walkSent(step) {
+  const area = $(".reply textarea"), to = reply.at + step;
+  if (to < -1 || to >= reply.sent.length) return;
+  if (reply.at === -1) reply.draft = area.value;
+  reply.at = to;
+  putReply(to === -1 ? reply.draft : reply.sent[to]);
+}
+
 // ---- 操作 ----
 
 function setupDetail() {
   const area = $(".reply textarea");
   const send = async (text) => {
     if (!text.trim()) return;
-    if (await act("/api/send", { text }) && text === area.value) area.value = "";
+    if (await act("/api/send", { text })) {
+      if (text === area.value) area.value = "";
+      loadReply(true);
+    }
   };
+  // 欄が空のときの ↑ で、前に送った文をたどる。書き換えたら、ふつうの ↑ ↓ に戻る
+  area.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const walking = reply.at >= 0 && area.value === reply.sent[reply.at];
+    if (!walking) reply.at = -1;
+    if (e.key === "ArrowUp" && (walking || !area.value) && reply.sent.length) { e.preventDefault(); walkSent(1); }
+    else if (e.key === "ArrowDown" && walking) { e.preventDefault(); walkSent(-1); }
+  });
+  $(".sent").addEventListener("change", (e) => { if (e.target.value !== "") { putReply(reply.sent[+e.target.value]); e.target.value = ""; } });
+  $(".same-place").addEventListener("click", () => current() && openNew(current().place));
   $(".reply .send").addEventListener("click", () => send(area.value));
   sendOnCmdEnter(area, () => send(area.value));
   $(".reply .esc").addEventListener("click", () => act("/api/key", { key: "esc" }));
@@ -1120,10 +1179,10 @@ function setupDiff() {
 
 const newBox = document.getElementById("new");
 
-function setupNew() {
-  const form = newBox.querySelector("form");
-  document.getElementById("open-new").addEventListener("click", async () => {
+async function openNew(cwd) {
+    const form = newBox.querySelector("form");
     newBox.querySelector(".result").textContent = "";
+    if (cwd) form.cwd.value = cwd;
     try {
       const { folders } = await api("/api/new");
       document.getElementById("folders").replaceChildren(...folders.map(f => el("option", { value: f })));
@@ -1135,8 +1194,12 @@ function setupNew() {
                                   ...efforts.map(x => el("option", { value: x }, x)));
     } catch (e) { newBox.querySelector(".result").textContent = e.message; }
     newBox.showModal();
-    form.cwd.focus();
-  });
+    (cwd ? form.message : form.cwd).focus();
+}
+
+function setupNew() {
+  const form = newBox.querySelector("form");
+  document.getElementById("open-new").addEventListener("click", () => openNew());
   newBox.querySelector(".close").addEventListener("click", () => newBox.close());
   form.addEventListener("submit", async (e) => {
     e.preventDefault();

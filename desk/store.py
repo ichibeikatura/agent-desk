@@ -1,5 +1,5 @@
 """記録（events.jsonl）と Claude Code の会話記録を読み、カードと履歴の中身を作る。zellij は呼ばない。"""
-import datetime, json, os, re
+import datetime, json, os, re, threading
 
 STATE = os.environ.get("AGENT_DESK_STATE") or os.path.join(os.path.expanduser("~"), ".local", "state", "agent-desk")
 PROJECTS = os.path.join(os.path.expanduser("~"), ".claude", "projects")
@@ -96,6 +96,46 @@ def state_of(events, program=None):
         card.update(state=mapping.get(program.get("state"), "working"), source="zellij")
         card["since"] = (program.get("updated_ms") or 0) / 1000
     return card
+
+
+def still_since(card, events, now, limit=180):
+    """作業中なのに limit 秒より長く動きがない（詰まっているかもしれない）とき、最後に動いた時刻。そうでなければ 0。
+    動きは、hook の記録か会話記録が増えたこと（長くかかる道具を1つ動かしている間も、動きがないことになる）。"""
+    if card["state"] != "working":
+        return 0
+    moved = events[-1].get("t", 0) if events else 0
+    try:
+        moved = max(moved, os.path.getmtime(card["transcript"]))
+    except OSError:
+        pass
+    return moved if moved and now - moved > limit else 0
+
+
+class Sent:
+    """画面から送った文を、セッションごとに覚えておく（新しい順）。消えたセッションの分は捨てる
+    （同じ名前で作り直したセッションに引き継がないため）。"""
+    KEEP = 50
+
+    def __init__(self, path=None):
+        self.path = path or os.path.join(STATE, "sent.json")
+        self.lock = threading.Lock()
+
+    def read(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                texts = json.load(f)
+            return texts if isinstance(texts, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def add(self, session, text, alive):
+        with self.lock:
+            texts = {s: t for s, t in self.read().items() if s in alive}
+            texts[session] = ([text] + [t for t in texts.get(session, []) if t != text])[:self.KEEP]
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(os.open(self.path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                json.dump(texts, f, ensure_ascii=False)
+            os.replace(self.path + ".new", self.path)
 
 
 def project_folder(cwd):
