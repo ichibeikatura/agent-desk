@@ -39,6 +39,31 @@ desk today          # 会話の相手（まとめ役）と同じ道具（list・
 
 サーバーはターミナルか Emacs から起動する（launchd から起動すると `~/Documents` が読めず、作業ログが出ない）。Safari の「ファイル → Dock に追加」で、独立したウィンドウとしても使える。
 
+## Emacs で使う
+
+`emacs/agent-desk.el` は、同じサーバーにつなぐもう1つの画面（Emacs 29.1 以上。標準の機能だけで動く）。`M-x agent-desk` で専用のフレームが開く。サーバーが止まっていれば起動する。ブラウザと同時に開いてもよい。
+
+```elisp
+(use-package agent-desk
+  :ensure nil
+  :load-path "~/Documents/github/agent-desk/emacs"
+  :commands (agent-desk))
+```
+
+| キー | すること |
+|---|---|
+| `n` `p` / `N` | 選ぶ（右がすぐ変わる） / 次の返事待ちへ |
+| `s` `h` `d` | 画面 / 履歴（`RET` で返事を開く） / 変更 |
+| `r` | 返事を書く（`C-c C-c` か Shift+Enter で送る。`C-c C-k` で閉じても書きかけは残る） |
+| `1`〜`9` | 質問・許可の選択肢に答える（待っていないときは送らない） |
+| `k` | ↑ ↓ Enter Tab Space Esc と数字をそのままペインに届ける（`C-g` で戻る） |
+| `i` | 中断（Esc） |
+| `z` / `o` | zellij-send の黒板 / ブラウザの画面を開く |
+| `g` `w` `q` `?` | 取り直す・起動 / 折り返し / 閉じる / キーの一覧 |
+| 変更の中で `m` | 行かファイルにメモ。`C-c C-c` で返事にまとまる。`RET` でファイルを開く |
+
+会話（まとめ役）・状況・新しい作業・終える・モデルと Claude の設定は、まだブラウザだけ（`o` で開く）。専用のフレームでは、罫線の記号が入っている PlemolJP Console NF を使う（`agent-desk-font`）。今のフレームに開くなら `agent-desk-use-frame` を nil にする。
+
 ## しくみ
 
 | 何を | どこから |
@@ -58,6 +83,7 @@ desk today          # 会話の相手（まとめ役）と同じ道具（list・
 
 ```sh
 cd desk && python3 test_desk.py
+cd emacs && make   # Emacs の画面（バイトコンパイルとテスト）
 ```
 
 会話の相手を最初に起動する（「会話を始める」）と、Claude Code が `agent-desk` のリポジトリを信頼するか聞いてくる。右の欄の「画面」を開き、↓ と Enter で答える。

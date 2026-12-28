@@ -23,9 +23,12 @@ zellij で動く AI エージェントを、ブラウザの1画面（左にツ�
 - Claude の状況（`desk/claude_info.py`）は設定ファイルを読む。書くのは画面で選んだときの `~/.claude/settings.json` の決まった項目（model・effortLevel・modelSettings の effortLevel・skillOverrides・enabledPlugins・deniedMcpServers）だけで、選べる値以外は断り、書く前に写しを残す。hook は書き換えない。試すときは本物の設定に書かず、テストの一時フォルダか、画面なら送信を横取りして確かめる
 - MCP の env・args・headers や URL のパス・問い合わせなど、秘密が入りうるところを画面に出さない（テストで SECRET が出ないことを確かめている）
 - 左の欄の節（まとめ役・全体像・Claude）は同じ形にそろえる（`.sec` の中に `.node.root` と `.children`）。節を足すときもこの形で
+- Emacs の画面（`emacs/agent-desk.el`）は、サーバーの API だけを使う。zellij を呼ばず、状態の判定や打ち込みの作法を Elisp に書き写さない。Emacs の標準機能だけで書く。通信は全部非同期で、つながらなかった送信を自動でやり直さない（2回打ち込まれる）。API の形を変えたら、`app.js` と両方直す
+- Emacs の画面の色は、そのバッファと専用のフレームだけに付ける（ふだんのテーマに触らない）
 - 変更の確認は読むだけ。git を書き換える操作（add・commit・checkout など）をサーバーに足さない
 
 ## 試す
 
 - `cd desk && python3 test_desk.py`
+- `cd emacs && make`（バイトコンパイルは警告もエラー）
 - zellij に打ち込む処理は、使い捨てのセッション（`zellij attach --create-background desk-test00` に `cat` のペイン）で確かめ、済んだら消す。ほかのセッションに試しの文を送らない
