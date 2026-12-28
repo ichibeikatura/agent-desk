@@ -1,4 +1,4 @@
-"""新しい zellij セッションを作り、エージェントを起動する。手順は zellij-send と同じにする。
+"""新しい zellij セッションを作り、Claude Code を起動する。手順は zellij-send と同じにする。
 
 zellij-send（zellij-send-core.el の `zellij-send--create-session' の前のコメント）の実測による:
 - `attach --create-background' で作ると 50 桁 × 48 行に固定され、zellij-send に変化が届かないセッションになることがある。
@@ -51,13 +51,14 @@ def create_session(zellij, name, size=SIZE, delay=DETACH_DELAY, timeout=10):
     return code == 0
 
 
-def command_for(agent, name, remote, model="", effort=""):
-    words = [agent]
-    if agent == "claude" and remote:
+def command_for(claude, name, remote, model="", effort=""):
+    """起動の命令。claude は実行ファイルの場所。"""
+    words = [claude]
+    if remote:
         words += ["--remote-control", name]  # claude.ai やスマホにも、この名前で出る
-    if agent == "claude" and model:
+    if model:
         words += ["--model", model]
-    if agent == "claude" and effort:
+    if effort:
         words += ["--effort", effort]
     return words
 

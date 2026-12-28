@@ -783,13 +783,10 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
             (if (cdr group)
                 (concat "  " (agent-desk--face session 'agent-desk-bright) "\n"
                         (mapconcat (lambda (card)
-                                     (agent-desk--card-node card (format "%s %s" (alist-get 'agent card)
-                                                                         (string-replace "terminal_" "#" (alist-get 'pane card)))
+                                     (agent-desk--card-node card (concat "claude " (string-replace "terminal_" "#" (alist-get 'pane card)))
                                                             (if (eq card last) "└─ " "├─ ") width))
                                    group))
-              (agent-desk--card-node last (concat session (unless (equal (alist-get 'agent last) "claude")
-                                                            (format "（%s）" (alist-get 'agent last))))
-                                     "" width))))
+              (agent-desk--card-node last session "" width))))
         sessions)))))
 
 (defun agent-desk--summary-of (place)
@@ -1036,7 +1033,6 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
                                                    "変えると、手が空いていればいまの会話にもすぐ効きます")
                                          "次に「会話を始める」ときから効きます"))
                                 'agent-desk-dim)))
-     ((not (equal (alist-get 'agent card) "claude")) "")
      (t
       (concat (agent-desk--line "MODEL" (concat (agent-desk--or (agent-desk--short-model (alist-get 'model card)) "？") " "
                                                 (if (agent-desk--busy-p card) "" (agent-desk--button "m 変える" 'agent-desk-set-model))
@@ -1060,7 +1056,6 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
      (unless (eq (agent-desk--kind) 'manager)
        (concat (agent-desk--line "TITLE" (alist-get 'title card) 'agent-desk-bright)
                (agent-desk--line "PATH" (concat (alist-get 'place card)
-                                                (unless (equal (alist-get 'agent card) "claude") (format "（%s）" (alist-get 'agent card)))
                                                 (when (equal (alist-get 'source card) "none") "  記録なし")))))
      (agent-desk--prefs-text card)
      (pcase state
@@ -1910,7 +1905,6 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
                         (lambda (reason) (agent-desk--keep-pref "manager" (concat "変えられませんでした：" reason))))))
     (_
      (let* ((card (agent-desk--current-or-error)) (key (agent-desk--key card)))
-       (unless (equal (alist-get 'agent card) "claude") (user-error "モデルと考える深さを変えられるのは Claude Code のセッションだけです"))
        (when (agent-desk--busy-p card) (user-error "作業中か返事を待っているので、いまは変えられません"))
        (let ((value (agent-desk--choose-pref part (if (eq part 'effort) "モデルの既定（auto）"
                                                     (format "Claude の設定どおり（%s）" (agent-desk--or (alist-get 'model agent-desk--claude) "既定"))))))
@@ -2156,8 +2150,8 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
 
 ;;; 新しい作業
 
-(defvar-local agent-desk--form nil "新しい作業の中身。cwd・name・agent・model・effort・remote の連想リスト。")
-(defvar-local agent-desk--form-choices nil "フォルダとエージェントの候補（/api/new）。")
+(defvar-local agent-desk--form nil "新しい作業の中身。cwd・name・model・effort・remote の連想リスト。")
+(defvar-local agent-desk--form-choices nil "フォルダの候補（/api/new）。")
 (defvar-local agent-desk--form-end nil "欄の終わり。ここから下が、最初に頼むこと。")
 (defvar-local agent-desk--form-note "" "欄の下に出す文。")
 
@@ -2194,19 +2188,18 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
 
 (defun agent-desk--form-text ()
   "新しい作業の欄。"
-  (let* ((get (lambda (key) (or (alist-get key agent-desk--form) ""))) (claude (equal (funcall get 'agent) "claude"))
+  (let* ((get (lambda (key) (or (alist-get key agent-desk--form) "")))
          (general (lambda (key) (format "Claude の設定どおり（%s）" (agent-desk--or (alist-get key agent-desk--claude) "既定"))))
-         (row (lambda (name key text &optional off)
+         (row (lambda (name key text)
                 (concat (agent-desk--face (format " %-7s " name) 'agent-desk-dim)
-                        (if off (agent-desk--face "Claude Code だけ" 'agent-desk-dim) (agent-desk--button text 'agent-desk--form-edit key)) "\n"))))
+                        (agent-desk--button text 'agent-desk--form-edit key) "\n"))))
     (concat
      (agent-desk--rule "NEW" 72)
      (funcall row "FOLDER" 'cwd (agent-desk--or (funcall get 'cwd) "選ぶ"))
      (funcall row "NAME" 'name (agent-desk--or (funcall get 'name) "フォルダの名前＋番号"))
-     (funcall row "AGENT" 'agent (funcall get 'agent))
-     (funcall row "MODEL" 'model (agent-desk--or (funcall get 'model) (funcall general 'model)) (not claude))
-     (funcall row "EFFORT" 'effort (agent-desk--or (funcall get 'effort) (funcall general 'effort)) (not claude))
-     (funcall row "REMOTE" 'remote (if (alist-get 'remote agent-desk--form) "入（claude.ai やスマホにも出る）" "切") (not claude))
+     (funcall row "MODEL" 'model (agent-desk--or (funcall get 'model) (funcall general 'model)))
+     (funcall row "EFFORT" 'effort (agent-desk--or (funcall get 'effort) (funcall general 'effort)))
+     (funcall row "REMOTE" 'remote (if (alist-get 'remote agent-desk--form) "入（claude.ai やスマホにも出る）" "切"))
      (if (string-empty-p agent-desk--form-note) "" (agent-desk--face (concat " " agent-desk--form-note "\n") 'agent-desk-amber))
      (agent-desk--rule "最初に頼むこと（なくてもよい）" 72))))
 
@@ -2234,14 +2227,13 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
          (pcase key
            ('cwd (completing-read "フォルダ：" (alist-get 'folders agent-desk--form-choices) nil nil nil nil (alist-get 'cwd agent-desk--form)))
            ('name (string-trim (read-string "セッションの名前（英数字と - _。空ならフォルダの名前＋番号）：" (alist-get 'name agent-desk--form))))
-           ('agent (agent-desk--choose "エージェント：" (mapcar (lambda (a) (cons a a)) (or (alist-get 'agents agent-desk--form-choices) '("claude")))))
            ('remote (not (alist-get 'remote agent-desk--form)))
            (_ (agent-desk--choose-pref key "Claude の設定どおり")))))
     (setf (alist-get key agent-desk--form) value)
     (agent-desk--form-draw)))
 
 (defun agent-desk-new ()
-  "新しい作業を始める：フォルダとエージェントを選び、最初に頼むことを書く。"
+  "新しい作業を始める：フォルダを選び、最初に頼むことを書く。"
   (interactive)
   (let* ((card (and (eq (agent-desk--kind) 'session) (agent-desk--current)))
          (cwd (cond (card (alist-get 'place card)) ((eq (agent-desk--kind) 'status) (agent-desk--part))))
@@ -2250,7 +2242,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
     (select-window (or (get-buffer-window buffer) (display-buffer buffer '((display-buffer-below-selected) (window-height . 0.55)))))
     (unless (eq major-mode 'agent-desk-new-mode)
       (agent-desk-new-mode)
-      (setq agent-desk--form `((cwd . ,cwd) (name . "") (agent . "claude") (model . "") (effort . "") (remote . t))
+      (setq agent-desk--form `((cwd . ,cwd) (name . "") (model . "") (effort . "") (remote . t))
             header-line-format (concat (agent-desk--face " SPAWN " 'agent-desk-key)
                                        (agent-desk--face "  RET 欄を変える   C-c C-c / S-RET 始める   C-c C-k 閉じる（書きかけは残る）" 'agent-desk-dim)))
       (agent-desk--form-draw)
@@ -2260,8 +2252,6 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
                        (when (buffer-live-p buffer)
                          (with-current-buffer buffer
                            (setq agent-desk--form-choices data)
-                           (unless (member (alist-get 'agent agent-desk--form) (alist-get 'agents data))
-                             (setf (alist-get 'agent agent-desk--form) (or (car (alist-get 'agents data)) "claude")))
                            (agent-desk--form-draw)))))))
 
 (defun agent-desk-new-close ()
@@ -2270,9 +2260,9 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
   (agent-desk--close-reply-window (current-buffer)))
 
 (defun agent-desk-new-create ()
-  "書いたとおりにセッションを作り、エージェントを起動する。"
+  "書いたとおりにセッションを作り、Claude Code を起動する。"
   (interactive)
-  (let* ((buffer (current-buffer)) (text (agent-desk--written)) (form agent-desk--form) (claude (equal (alist-get 'agent form) "claude"))
+  (let* ((buffer (current-buffer)) (text (agent-desk--written)) (form agent-desk--form)
          (note (lambda (said)
                  (when (buffer-live-p buffer)
                    (with-current-buffer buffer
@@ -2284,9 +2274,9 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
     (setq agent-desk--sending t)
     (let ((agent-desk--timeout 120))
       (agent-desk--api
-       "/api/new" (append `((cwd . ,(alist-get 'cwd form)) (name . ,(alist-get 'name form)) (agent . ,(alist-get 'agent form))
-                            (remote . ,(if (alist-get 'remote form) t :false)) (message . ,text))
-                          (and claude `((model . ,(alist-get 'model form)) (effort . ,(alist-get 'effort form)))))
+       "/api/new" `((cwd . ,(alist-get 'cwd form)) (name . ,(alist-get 'name form))
+                    (remote . ,(if (alist-get 'remote form) t :false)) (message . ,text)
+                    (model . ,(alist-get 'model form)) (effort . ,(alist-get 'effort form)))
        (lambda (data)
          (let* ((state (alist-get 'state data)) (sent (alist-get 'sent data)) (session (alist-get 'session data)) (key (agent-desk--key data)))
            (when (buffer-live-p buffer)

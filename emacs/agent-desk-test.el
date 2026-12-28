@@ -11,7 +11,7 @@
 
 (defun agent-desk-test--card (session state &rest more)
   "SESSION と STATE のカード。MORE は足す項目。"
-  (append more `((session . ,session) (pane . "terminal_1") (agent . "claude") (state . ,state) (since . 0))))
+  (append more `((session . ,session) (pane . "terminal_1") (state . ,state) (since . 0))))
 
 (defmacro agent-desk-test--with-server (replies &rest body)
   "REPLIES（受け取った文 → 返す (番号 . 本文)。nil なら黙って切る）で答えるサーバーを立てて BODY を行う。"
@@ -196,7 +196,7 @@
           (agent-desk--booting nil) (agent-desk--tab 'screen) (agent-desk--manager-tab 'talk) (agent-desk--selected "manager")
           (agent-desk--cards (list (agent-desk-test--card "one" "done" '(root . "~/a") '(title . "題") '(model . "claude-opus-5-6"))
                                    (agent-desk-test--card "two" "working" '(root . "~/b"))))
-          (agent-desk--manager (copy-tree '((running . t) (card (session . "desk-manager") (pane . "terminal_3") (agent . "claude") (state . "done") (since . 0))
+          (agent-desk--manager (copy-tree '((running . t) (card (session . "desk-manager") (pane . "terminal_3") (state . "done") (since . 0))
                                             (turns ((t . "2026-12-28T05:03:11.123Z") (prompt . "全体は") (answer . "**2つ**です\n以上") (tools (Bash . 2))))
                                             (prefs (model . "") (effort . "high")) (model_now . "claude-opus-5-6"))))
           (agent-desk--status '((groups ((place . "~/a") (name . "a") (last . 10) (today . 0) (total . 60) (open "残り一") (turns) (count . 0))
@@ -325,7 +325,7 @@
   (agent-desk-test--with-desk
     (with-temp-buffer
       (agent-desk-new-mode)
-      (setq agent-desk--form (copy-tree '((cwd . "~/a") (name . "") (agent . "claude") (model . "opus") (effort . "") (remote . t))))
+      (setq agent-desk--form (copy-tree '((cwd . "~/a") (name . "") (model . "opus") (effort . "") (remote . t))))
       (agent-desk--form-draw)
       (goto-char (point-max))
       (insert "一行目\n二行目")
@@ -334,12 +334,12 @@
       (should (= (point) (point-max)))
       (should-error (progn (goto-char (point-min)) (insert "x")) :type 'text-read-only)
       (agent-desk-new-create)
-      (should (equal (pop sent) '("/api/new" (cwd . "~/a") (name . "") (agent . "claude") (remote . t) (message . "一行目\n二行目") (model . "opus") (effort . ""))))
+      (should (equal (pop sent) '("/api/new" (cwd . "~/a") (name . "") (remote . t) (message . "一行目\n二行目") (model . "opus") (effort . ""))))
       (should-error (agent-desk-new-create) :type 'user-error) ; 起動している途中
       (setq agent-desk--sending nil)
-      (setf (alist-get 'agent agent-desk--form) "codex" (alist-get 'remote agent-desk--form) nil)
+      (setf (alist-get 'remote agent-desk--form) nil)
       (agent-desk-new-create)
-      (should (equal (cdr (pop sent)) '((cwd . "~/a") (name . "") (agent . "codex") (remote . :false) (message . "一行目\n二行目")))))))
+      (should (equal (cdr (pop sent)) '((cwd . "~/a") (name . "") (remote . :false) (message . "一行目\n二行目") (model . "opus") (effort . "")))))))
 
 (ert-deftest agent-desk-notify-changes ()
   (agent-desk-test--with-desk

@@ -145,7 +145,7 @@ function renderTree(list) {
       const key = card.session + " " + card.pane;
       seenNodes.add(key);
       const node = view.nodes.get(key) || makeNode(key);
-      const label = cards.length > 1 ? card.agent + "（" + card.pane.replace("terminal_", "#") + "）" : session + (card.agent !== "claude" ? "（" + card.agent + "）" : "");
+      const label = cards.length > 1 ? "claude（" + card.pane.replace("terminal_", "#") + "）" : session;
       paintNode(node, card, label, quitting);
       if (body.children[j] !== node) body.insertBefore(node, body.children[j] || null);
     });
@@ -230,7 +230,7 @@ function paintDetail() {
   $(".name").textContent = manager ? "いま動いているもの" : view.key.replace(" terminal_1", "").replace(" terminal_", " #");
   $(".elapsed").textContent = card && !manager ? elapsed(card.since) : "";
   $(".title").textContent = card && !manager ? card.title : "";
-  $(".place").textContent = card && !manager ? card.place + (card.agent !== "claude" ? "（" + card.agent + "）" : "") + (card.source === "none" ? "  記録なし" : "") : "";
+  $(".place").textContent = card && !manager ? card.place + (card.source === "none" ? "  記録なし" : "") : "";
   $(".now").textContent = card && card.state === "working" ? (card.doing || card.summary || "") :
                           card && card.state === "done" && !manager ? cut(card.last || card.summary, 400) : "";
   $(".open-diff").hidden = manager || !card;
@@ -290,7 +290,7 @@ function paintManagerPrefs(manager) {
 const BUSY = ["working", "asking", "permission"];
 
 function paintSessionPrefs(box, card) {
-  if (!card || card.agent !== "claude") { box.replaceChildren(); box.dataset.sig = ""; return; }
+  if (!card) { box.replaceChildren(); box.dataset.sig = ""; return; }
   const key = card.session + " " + card.pane;
   const models = view.claude ? view.claude.choices.models : FALLBACK_MODELS;
   const efforts = view.claude ? view.claude.choices.efforts : FALLBACK_EFFORTS;
@@ -914,32 +914,28 @@ function setupNew() {
   document.getElementById("open-new").addEventListener("click", async () => {
     newBox.querySelector(".result").textContent = "";
     try {
-      const { folders, agents } = await api("/api/new");
+      const { folders } = await api("/api/new");
       document.getElementById("folders").replaceChildren(...folders.map(f => el("option", { value: f })));
-      form.agent.replaceChildren(...agents.map(a => el("option", { value: a }, a)));
       const models = view.claude ? view.claude.choices.models : FALLBACK_MODELS;
       const efforts = view.claude ? view.claude.choices.efforts : FALLBACK_EFFORTS;
       form.model.replaceChildren(el("option", { value: "" }, `Claude の設定どおり（${(view.claude && view.claude.model) || "既定"}）`),
                                  ...models.map(x => el("option", { value: x }, x)));
       form.effort.replaceChildren(el("option", { value: "" }, `Claude の設定どおり（${(view.claude && view.claude.effort) || "既定"}）`),
                                   ...efforts.map(x => el("option", { value: x }, x)));
-      claudeOnly();
     } catch (e) { newBox.querySelector(".result").textContent = e.message; }
     newBox.showModal();
     form.cwd.focus();
   });
   newBox.querySelector(".close").addEventListener("click", () => newBox.close());
-  const claudeOnly = () => { form.remote.disabled = form.model.disabled = form.effort.disabled = form.agent.value !== "claude"; };
-  form.agent.addEventListener("change", claudeOnly);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const result = newBox.querySelector(".result"), button = form.querySelector(".send");
     button.disabled = true;
     result.textContent = "起動しています（20秒ほど）…";
     try {
-      const r = await api("/api/new", { cwd: form.cwd.value, name: form.name.value.trim(), agent: form.agent.value,
+      const r = await api("/api/new", { cwd: form.cwd.value, name: form.name.value.trim(),
                                         remote: form.remote.checked, message: form.message.value,
-                                        ...(form.agent.value === "claude" ? { model: form.model.value, effort: form.effort.value } : {}) });
+                                        model: form.model.value, effort: form.effort.value });
       const said = { ready: r.sent ? "起動して、最初の文を送りました" : "起動しました",
                      trust: "起動しました。フォルダの信頼確認が出ているので、右の画面のキー（↓ と Enter）で答えてください",
                      timeout: "起動しましたが、入力を待つ画面になったか確かめられませんでした。右の画面を見てください" }[r.state];

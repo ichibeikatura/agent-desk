@@ -203,21 +203,36 @@ class LaunchTest(unittest.TestCase):
 
     def test_command(self):
         self.assertEqual(launch.command_for("claude", "w00", True), ["claude", "--remote-control", "w00"])
-        self.assertEqual(launch.command_for("codex", "w00", True), ["codex"])
         self.assertEqual(launch.command_for("claude", "w00", False, "fable", "high"), ["claude", "--model", "fable", "--effort", "high"])
-        self.assertEqual(launch.command_for("codex", "w00", False, "fable", "high"), ["codex"])
         self.assertNotIn("COLUMNS", launch.client_env())
 
     def test_new_session_checks(self):
         desk = server.Desk()
         with mock.patch.object(desk, "sessions", return_value=["work00"]):
             with self.assertRaises(server.Problem):
-                desk.new_session("/etc", "x", "claude")  # ホームの外
+                desk.new_session("/etc", "x")  # ホームの外
             with self.assertRaises(server.Problem):
-                desk.new_session("~", "bad name!", "claude")
+                desk.new_session("~", "bad name!")
             with self.assertRaises(server.Problem):
-                desk.new_session("~", "work00", "claude")  # もうある
+                desk.new_session("~", "work00")  # もうある
             self.assertEqual(desk.free_name("/Users/me/work"), "work01")
+
+    def test_panes_are_claude_only(self):
+        listed = [{"id": 1, "pane_command": "/opt/homebrew/bin/claude --remote-control w00", "pane_cwd": "/tmp/w"},
+                  {"id": 2, "pane_command": "codex"}, {"id": 3, "terminal_command": "agy"}, {"id": 4, "pane_command": "zsh"}, {"id": 5},
+                  {"id": 6, "pane_command": "claude", "exited": True}, {"id": 7, "pane_command": "claude", "is_plugin": True}]
+        with mock.patch.object(server, "zellij", return_value=json.dumps(listed)):
+            panes = server.Desk().panes("w00")
+        self.assertEqual([(p["pane"], p["cwd"]) for p in panes], [("terminal_1", "/tmp/w")])
+
+    def test_new_session_runs_claude(self):
+        desk = server.Desk()
+        with mock.patch.object(desk, "sessions", side_effect=[[], ["w00"]]), mock.patch.object(launch, "create_session", return_value=True), \
+                mock.patch.object(server, "find_command", side_effect=lambda name: "/bin/" + name), \
+                mock.patch.object(server, "zellij", return_value="terminal_1") as z:
+            got = desk.new_session("~", "w00", remote=True, wait=0, model="opus")
+        self.assertEqual(z.call_args_list[0].args[-6:], ("--", "/bin/claude", "--remote-control", "w00", "--model", "opus"))
+        self.assertEqual(got, {"session": "w00", "pane": "terminal_1", "state": "timeout", "sent": False})
 
     def test_send_guard(self):
         desk = server.Desk()
@@ -246,19 +261,19 @@ class DayTest(unittest.TestCase):
 
 class QuitTest(unittest.TestCase):
     def card(self, **kw):
-        return {"session": "w00", "pane": "terminal_1", "agent": "claude", "state": "done", "cwd": "/tmp/w",
+        return {"session": "w00", "pane": "terminal_1", "state": "done", "cwd": "/tmp/w",
                 "prompt": "直して", "transcript": "", **kw}
 
     def test_log_request(self):
-        text = server.log_request("codex", time.strptime("2026-12-23", "%Y-%m-%d"))
+        text = server.log_request(time.strptime("2026-12-23", "%Y-%m-%d"))
         self.assertTrue(text.startswith(server.LOG_REQUEST))
         self.assertIn(".zellij-send/worklog-2026-12-23.md", text)
-        self.assertIn("AGENTS.md には書かないで", text)
+        self.assertIn("CLAUDE.md には書かないで", text)
 
     def test_log_skip(self):
         desk = server.Desk()
         self.assertEqual(desk.log_skip(self.card()), "")
-        self.assertIn("作業ログを書かせたあと", desk.log_skip(self.card(prompt=server.log_request("claude"))))
+        self.assertIn("作業ログを書かせたあと", desk.log_skip(self.card(prompt=server.log_request())))
         self.assertIn("作業フォルダ", desk.log_skip(self.card(cwd="")))
 
     def test_refuses_busy(self):
@@ -484,11 +499,11 @@ class ManagerPrefsTest(unittest.TestCase):
 
 
 class SessionPrefsTest(unittest.TestCase):
-    def fake(self, state="idle", agent="claude"):
+    def fake(self, state="idle"):
         fake = mock.Mock()
         fake.info.read.return_value = {"model": "opus", "choices": {"models": ["opus", "sonnet"]}}
         fake.check_prefs = lambda m, e: server.Desk.check_prefs(fake, m, e)
-        fake.find.return_value = {"session": "w00", "pane": "terminal_1", "state": state, "agent": agent}
+        fake.find.return_value = {"session": "w00", "pane": "terminal_1", "state": state}
         fake.type_commands.return_value = (["x"], [])
         return fake
 
@@ -502,8 +517,7 @@ class SessionPrefsTest(unittest.TestCase):
 
     def test_refuses(self):
         for fake, part, value in [(self.fake(state="working"), "model", "sonnet"), (self.fake(state="permission"), "effort", "high"),
-                                  (self.fake(agent="codex"), "model", "sonnet"), (self.fake(), "model", "gpt"),
-                                  (self.fake(), "effort", "huge"), (self.fake(), "mode", "plan")]:
+                                  (self.fake(), "model", "gpt"), (self.fake(), "effort", "huge"), (self.fake(), "mode", "plan")]:
             with self.assertRaises(server.Problem):
                 server.Desk.set_session_prefs(fake, "w00", "terminal_1", part, value)
             fake.type_commands.assert_not_called()

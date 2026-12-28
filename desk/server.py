@@ -14,7 +14,7 @@ import claude_info, diff, launch, status, store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
-AGENTS = ("claude", "codex", "agy")
+AGENT = "claude"  # 相手にするのは Claude Code だけ
 MANAGER = "desk-manager"  # まとめ役のセッション（カードには出さず、会話欄に出す）
 MANAGER_HOME = os.path.join(os.path.dirname(HERE), "manager")
 BUSY = ("working", "asking", "permission")  # この間は /model・/effort を打ち込まない
@@ -27,7 +27,6 @@ IDLE_STOP = 600  # 画面からの問い合わせがこれだけ（秒）途絶�
 QUIT_LOG_WAIT = 180  # 終える前に書かせた作業ログを待つ上限（zellij-send-quit-log-timeout と同じ）
 EXIT_WAIT = 10  # /exit のあとエージェントが落ちるのを待つ上限（zellij-send-quit-timeout と同じ）
 LOG_FILE = ".zellij-send/worklog-%Y-%m-%d.md"  # zellij-send-progress-log-file と同じ
-RULE_FILE = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "agy": "GEMINI.md"}  # zellij-send-agents の :progress-file
 LOG_REQUEST = "ここまでの作業ログ（やったこと・途中の判断・未解決の点）を "
 KEYS = {"enter": [13], "esc": [27], "tab": [9], "space": [32], "up": [27, 91, 65], "down": [27, 91, 66],
         **{str(n): [48 + n] for n in range(1, 10)}}
@@ -37,10 +36,10 @@ class Problem(Exception):
     pass
 
 
-def log_request(agent, day=None):
-    """終える前にエージェントに送る作業ログの依頼（zellij-send の Q と同じ文）。"""
-    return ("%s%s に書いて。ファイルが無ければ作り、あれば末尾に足す。%s には書かないで。"
-            % (LOG_REQUEST, time.strftime(LOG_FILE, day or time.localtime()), RULE_FILE.get(agent, "AGENTS.md")))
+def log_request(day=None):
+    """終える前に Claude Code に送る作業ログの依頼（zellij-send の Q と同じ文）。"""
+    return ("%s%s に書いて。ファイルが無ければ作り、あれば末尾に足す。CLAUDE.md には書かないで。"
+            % (LOG_REQUEST, time.strftime(LOG_FILE, day or time.localtime())))
 
 
 def prefs_commands(before, after, general_model=""):
@@ -123,11 +122,10 @@ class Desk:
                 continue
             command = p.get("pane_command") or p.get("terminal_command") or ""
             words = command.split()
-            agent = os.path.basename(words[0]) if words else ""
-            if agent not in AGENTS:
+            if not words or os.path.basename(words[0]) != AGENT:
                 continue
             program = next((s for s in p.get("program_status") or [] if s.get("app") == "claude-code"), None)
-            found.append({"pane": "terminal_%d" % p["id"], "agent": agent, "command": command,
+            found.append({"pane": "terminal_%d" % p["id"], "command": command,
                           "cwd": p.get("pane_cwd") or "", "program": program})
         return found
 
@@ -215,7 +213,7 @@ class Desk:
                 path = os.path.join(plan["cwd"], time.strftime(LOG_FILE))
                 before, end = mtime(path), time.time() + QUIT_LOG_WAIT
                 state["step"] = "作業ログを書かせています"
-                self.send(session, plan["pane"], log_request(plan["agent"]))
+                self.send(session, plan["pane"], log_request())
                 while True:
                     time.sleep(2)
                     now = self.find(session, plan["pane"])["state"]
@@ -278,7 +276,7 @@ class Desk:
         """要約を裏で始める。"""
         if mode not in status.MODES:
             raise Problem("要約の種類が違います：%s" % mode)
-        claude = find_command("claude")
+        claude = find_command(AGENT)
         if not claude:
             raise Problem("claude が見つかりません")
         with self.quit_lock:
@@ -310,9 +308,6 @@ class Desk:
 
     # ---- 新しいセッション ----
 
-    def agents(self):
-        return [a for a in AGENTS if find_command(a)]
-
     def folders(self):
         """新しい作業のフォルダの候補：~/Documents/github の下と、今のカードの作業フォルダ。"""
         found = []
@@ -335,8 +330,8 @@ class Desk:
             n += 1
         return "%s%02d" % (stem[:36], n)
 
-    def new_session(self, cwd, name, agent, message="", remote=True, wait=20, model="", effort=""):
-        """セッションを作ってエージェントを起動する。入力を待つ画面になったら message を送る。"""
+    def new_session(self, cwd, name, message="", remote=True, wait=20, model="", effort=""):
+        """セッションを作って Claude Code を起動する。入力を待つ画面になったら message を送る。"""
         cwd = os.path.realpath(os.path.expanduser(cwd))
         if not os.path.isdir(cwd) or not (cwd + os.sep).startswith(HOME + os.sep):
             raise Problem("ホームの下にあるフォルダを選んでください：%s" % cwd)
@@ -345,14 +340,14 @@ class Desk:
             raise Problem("セッションの名前は英数字と - _ で40字までにしてください")
         if name in self.sessions():
             raise Problem("%s というセッションはもうあります" % name)
-        path = find_command(agent) if agent in AGENTS else None
+        path = find_command(AGENT)
         if not path:
-            raise Problem("%s が見つかりません" % agent)
+            raise Problem("claude が見つかりません")
         with self.lock:
             if not launch.create_session(zellij_path(), name) or name not in self.sessions():
                 raise Problem("zellij のセッションを作れませんでした")
-            out = zellij("--session", name, "run", "--cwd", cwd, "--name", agent, "--",
-                         path, *launch.command_for(agent, name, remote, model, effort)[1:], timeout=10)
+            out = zellij("--session", name, "run", "--cwd", cwd, "--name", AGENT, "--",
+                         *launch.command_for(path, name, remote, model, effort), timeout=10)
             pane = (re.search(r"terminal_\d+", out) or re.search(r"\d+", out))
             pane = pane.group(0) if pane else "terminal_1"
             pane = pane if pane.startswith("terminal_") else "terminal_" + pane
@@ -433,8 +428,6 @@ class Desk:
         if part not in ("model", "effort"):
             raise Problem("変えられるのはモデルと考える深さだけです")
         card = self.find(session, pane)
-        if card["agent"] != "claude":
-            raise Problem("モデルと考える深さを変えられるのは Claude Code のセッションだけです")
         general = self.check_prefs(value if part == "model" else "", value if part == "effort" else "")
         if card["state"] in BUSY:
             raise Problem("作業中か返事を待っているので、いまは変えられません。手が空いてから選んでください")
@@ -468,7 +461,7 @@ class Desk:
         if MANAGER in self.sessions():
             raise Problem("会話の相手はもう動いています")
         prefs = self.manager_prefs()
-        return self.new_session(MANAGER_HOME, MANAGER, "claude", remote=True, model=prefs["model"], effort=prefs["effort"])
+        return self.new_session(MANAGER_HOME, MANAGER, remote=True, model=prefs["model"], effort=prefs["effort"])
 
     # ---- カード ----
 
@@ -505,11 +498,11 @@ class Desk:
                 card = store.state_of(self.events.of(session, p["pane"]), p["program"])
                 work = card["cwd"]  # hook の記録の cwd：いま実際に触っているところ
                 cwd = p["cwd"] or card["cwd"]  # 起動したフォルダ（hook の cwd は作業中に移ることがある）
-                transcript = card["transcript"] or (store.guess_transcript(cwd) if p["agent"] == "claude" else "")
-                card.update(session=session, pane=p["pane"], agent=p["agent"], cwd=cwd, work=work or cwd, transcript=transcript,
+                transcript = card["transcript"] or store.guess_transcript(cwd)
+                card.update(session=session, pane=p["pane"], cwd=cwd, work=work or cwd, transcript=transcript,
                             guessed=not card["transcript"] and bool(transcript),
                             summary=(p["program"] or {}).get("msg") or "", title=self.title(transcript) if transcript else "",
-                            model=self.model(transcript) if transcript and p["agent"] == "claude" else "")
+                            model=self.model(transcript) if transcript else "")
                 cards.append(card)
         return cards
 
@@ -580,7 +573,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 found["worklogs"] = store.worklogs(card["cwd"]) if card["cwd"] else []
                 return self.reply(200, found)
             if url.path == "/api/claude":
-                return self.reply(200, self.desk.info.read(find_command("claude")))
+                return self.reply(200, self.desk.info.read(find_command(AGENT)))
             if url.path == "/api/status":
                 return self.reply(200, self.desk.status_view())
             if url.path == "/api/manager":
@@ -592,7 +585,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except diff.NotGit as e:
                     return self.reply(200, {"error": str(e), "files": []})
             if url.path == "/api/new":
-                return self.reply(200, {"folders": [short(f) for f in self.desk.folders()], "agents": self.desk.agents()})
+                return self.reply(200, {"folders": [short(f) for f in self.desk.folders()]})
             if url.path == "/api/worklog":
                 card = self.desk.find(q["s"], q["p"])
                 return self.reply(200, {"text": store.worklog(card["cwd"], q["name"])})
@@ -613,7 +606,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 model, effort = str(given.get("model") or ""), str(given.get("effort") or "")
                 if model or effort:
                     self.desk.check_prefs(model, effort)
-                return self.reply(200, self.desk.new_session(given["cwd"], given.get("name", ""), given.get("agent", "claude"),
+                return self.reply(200, self.desk.new_session(given["cwd"], given.get("name", ""),
                                                              given.get("message", ""), bool(given.get("remote", True)),
                                                              model=model, effort=effort))
             elif self.path == "/api/status/run":
