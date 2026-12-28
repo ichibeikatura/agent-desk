@@ -186,5 +186,194 @@
             (should (equal (agent-desk--find-command source) script))))
       (delete-directory root t))))
 
+;;; 会話・全体像・Claude・新しい作業・テーマ
+
+(defmacro agent-desk-test--with-desk (&rest body)
+  "見本の中身を入れて BODY を行う。送ったものは `sent' に (path . body) で積む。"
+  (declare (indent 0))
+  `(let* ((agent-desk-state-file (make-temp-file "agent-desk" nil ".eld")) (agent-desk--saved nil) (agent-desk--theme 'phosphor)
+          (agent-desk--link 'up) (agent-desk--quits nil) (agent-desk--faults nil) (agent-desk--prefs nil) (agent-desk--opened nil)
+          (agent-desk--booting nil) (agent-desk--tab 'screen) (agent-desk--manager-tab 'talk) (agent-desk--selected "manager")
+          (agent-desk--cards (list (agent-desk-test--card "one" "done" '(root . "~/a") '(title . "題") '(model . "claude-opus-5-6"))
+                                   (agent-desk-test--card "two" "working" '(root . "~/b"))))
+          (agent-desk--manager (copy-tree '((running . t) (card (session . "desk-manager") (pane . "terminal_3") (agent . "claude") (state . "done") (since . 0))
+                                            (turns ((t . "2026-12-28T05:03:11.123Z") (prompt . "全体は") (answer . "**2つ**です\n以上") (tools (Bash . 2))))
+                                            (prefs (model . "") (effort . "high")) (model_now . "claude-opus-5-6"))))
+          (agent-desk--status '((groups ((place . "~/a") (name . "a") (last . 10) (today . 0) (total . 60) (open "残り一") (turns) (count . 0))
+                                        ((place . "~/b x") (name . "b x") (last . 5) (today . 7200) (total . 7300) (open) (count . 1)
+                                         (turns ((t . 100) (session . "two") (prompt . "頼み") (answer . "答え一\n答え二") (tools . 3) (open "確かめる")))))
+                                (summary (t . 0) (mode . "tidy") (overall . "**b** に力を入れています")
+                                         (projects ((place . "~/b x") (now . "進んでいます") (next "一" "二") (done "三"))))
+                                (next . "9:00") (running) (error . "")))
+          (agent-desk--claude '((version . "2.1") (model . "opus") (effort . "") (efforts (claude-opus-5-5 . "high")) (mode . "")
+                                (skills ((name . "ndl") (desc . "本") (from . "自分の") (state . "name-only") (count . 4) (last . 0)))
+                                (mcp ((name . "pw") (kind . "stdio（npx）") (scope . "どこでも") (can . t) (on . t)) ((name . "in") (kind . "") (scope . "") (can) (on . t)))
+                                (plugins ((name . "easel@me") (version . "1") (on) (skills . 0) (mcp . 0))) (hooks ((event . "Stop") (matcher . "") (what . "hook.py")))
+                                (choices (models "opus" "haiku") (efforts "low" "high") (skills (on . "使う") (name-only . "名前だけ見せる")))
+                                (usage (five_hour (used . 24) (resets . 0)) (at . 0))))
+          (sent nil))
+     (unwind-protect
+         (cl-letf (((symbol-function 'agent-desk--api) (lambda (path body &rest _) (push (cons path body) sent))))
+           (ignore sent)
+           ,@body)
+       (delete-file agent-desk-state-file))))
+
+(defun agent-desk-test--view (key)
+  "KEY を選んだときの右の中身。"
+  (let ((agent-desk--selected key)) (agent-desk--view-text 100)))
+
+(defun agent-desk-test--act (text label)
+  "TEXT の中の札 LABEL が行うこと。"
+  (get-text-property (string-search label text) 'agent-desk-act text))
+
+(ert-deftest agent-desk-kinds ()
+  (should (equal (mapcar #'agent-desk--kind '("manager" "status" "status:~/作業 x" "claude" "claude:mcp" "status terminal_1" "manager00 terminal_1" "claude-x terminal_2"))
+                 '(manager status status claude claude session session session)))
+  (let ((agent-desk--selected "status:~/作業: x")) (should (equal (agent-desk--part) "~/作業: x")))
+  (let ((agent-desk--selected "status")) (should-not (agent-desk--part))))
+
+(ert-deftest agent-desk-tree-and-fold ()
+  (agent-desk-test--with-desk
+    (should (equal (agent-desk--tree-keys)
+                   '("manager" "one terminal_1" "two terminal_1" "status" "status:~/b x" "status:~/a"
+                     "claude" "claude:model" "claude:skills" "claude:mcp" "claude:plugins" "claude:hooks")))
+    (let ((text (agent-desk--tree-text 46)) (at 0))
+      (should (string-match-p "今日 2時間0分" text))
+      (should (string-match-p "b に力を入れています" text)) ; ** は残さない
+      (should (string-match-p "b x 残り2" text))
+      (should (string-match-p "5時間 24%" text))
+      ;; 描いたものの並びと、n・p で動く並びが同じ
+      (dolist (key (agent-desk--tree-keys))
+        (while (and at (not (equal (get-text-property at 'agent-desk-key text) key)))
+          (setq at (next-single-property-change at 'agent-desk-key text)))
+        (should at)))
+    (setq agent-desk--selected "claude:mcp")
+    (agent-desk-fold)
+    (should (equal agent-desk--selected "claude"))
+    (should-not (member "claude:mcp" (agent-desk--tree-keys)))
+    (setq agent-desk--saved 'unread) ; 開き直しても覚えている
+    (should (agent-desk--folded-p "claude"))
+    (agent-desk-fold "claude")
+    (should-not (agent-desk--folded-p "claude"))))
+
+(ert-deftest agent-desk-pages ()
+  (agent-desk-test--with-desk
+    (should (string-match-p "全体は\\(.\\|\n\\)*2つです\n    以上\\(.\\|\n\\)*\\[全体の状況\\]" (agent-desk-test--view "manager")))
+    (should (string-match-p "b x .*2時間0分／2時間1分" (agent-desk-test--view "status")))
+    (let ((page (agent-desk-test--view "status:~/b x")))
+      (should (string-match-p "進んでいます\\(.\\|\n\\)*- 一\\(.\\|\n\\)*道具 3 回\\(.\\|\n\\)*▸ 答え一\n\\(.\\|\n\\)*確かめる" page))
+      (should-not (string-match-p "答え二" page)))
+    (should (string-match-p "残り一" (agent-desk-test--view "status:~/a")))
+    (let ((agent-desk--opened '(100))) (should (string-match-p "答え二" (agent-desk-test--view "status:~/b x"))))
+    (should (string-match-p "24%" (agent-desk-test--view "claude")))
+    (should (equal (agent-desk-test--act (agent-desk-test--view "claude:model") "[high]") '(agent-desk--choose-claude "effort" "claude-opus-5-5")))
+    (should (equal (agent-desk-test--act (agent-desk-test--view "claude:skills") "[名前だけ見せる]") '(agent-desk--choose-claude "skill" "ndl")))
+    (should (equal (agent-desk-test--act (agent-desk-test--view "claude:mcp") "[入]") '(agent-desk--set-claude "mcp" "pw" :false)))
+    (should (string-match-p "プラグインで.*in" (agent-desk-test--view "claude:mcp"))) ; ここでは切れない
+    (should (equal (agent-desk-test--act (agent-desk-test--view "claude:plugins") "[切]") '(agent-desk--set-claude "plugin" "easel@me" t)))
+    (should (string-match-p "hook.py" (agent-desk-test--view "claude:hooks")))
+    ;; まだ読めていないときも落ちない
+    (let ((agent-desk--status nil) (agent-desk--claude nil) (agent-desk--manager nil) (agent-desk--cards nil))
+      (dolist (key '("manager" "status" "status:~/a" "claude" "claude:mcp" "gone terminal_1")) (should (stringp (agent-desk-test--view key))))
+      (should (stringp (agent-desk--tree-text 46))))
+    ;; 終えたあと
+    (let ((agent-desk--quits '((gone (step . "終えました") (error . "") (end . 5))))) (should (string-match-p "終えました" (agent-desk-test--view "gone terminal_1"))))))
+
+(ert-deftest agent-desk-prefs-send ()
+  (agent-desk-test--with-desk
+    (cl-letf (((symbol-function 'agent-desk--choose) (lambda (_prompt options) (cdr (nth 1 options)))))
+      (agent-desk-set-model) ; 会話：もう片方はそのまま送る
+      (should (equal (pop sent) '("/api/manager/prefs" (model . "opus") (effort . "high"))))
+      (setq agent-desk--selected "one terminal_1")
+      (agent-desk-set-effort)
+      (should (equal (pop sent) '("/api/session/prefs" (part . "effort") (value . "low") (s . "one") (p . "terminal_1"))))
+      (setq agent-desk--selected "two terminal_1") ; 作業中
+      (should-error (agent-desk-set-model) :type 'user-error)
+      (setq agent-desk--selected "status")
+      (should-error (agent-desk-set-model) :type 'user-error)
+      (setq agent-desk--selected "claude")
+      (agent-desk-set-model)
+      (should (equal (pop sent) '("/api/claude/set" (part . "model") (name . "") (value . "opus"))))
+      (should-not sent))))
+
+(ert-deftest agent-desk-quit-sends ()
+  (agent-desk-test--with-desk
+    (setq agent-desk--selected "one terminal_1")
+    (let ((key ?n))
+      (cl-letf (((symbol-function 'read-multiple-choice) (lambda (_prompt choices &rest _) (assq key choices))))
+        (agent-desk-end-session)
+        (should-not sent)
+        (setq key ?l)
+        (agent-desk-end-session)
+        (should (equal (pop sent) '("/api/quit" (s . "one") (log . t))))
+        (setq key ?x)
+        (agent-desk-end-session)
+        (should (equal (pop sent) '("/api/quit" (s . "one") (log . :false))))
+        (setq agent-desk--selected "status")
+        (should-error (agent-desk-end-session) :type 'user-error)))))
+
+(ert-deftest agent-desk-quick-does-not-answer ()
+  "質問を待っている画面には、定型の頼みごとを打ち込まない。"
+  (agent-desk-test--with-desk
+    (agent-desk--quick "状況")
+    (should (equal (pop sent) '("/api/send" (text . "状況") (s . "desk-manager") (p . "terminal_3"))))
+    (setf (alist-get 'state (alist-get 'card agent-desk--manager)) "asking")
+    (should-error (agent-desk--quick "状況") :type 'user-error)
+    (should-not sent)))
+
+(ert-deftest agent-desk-new-form ()
+  (agent-desk-test--with-desk
+    (with-temp-buffer
+      (agent-desk-new-mode)
+      (setq agent-desk--form (copy-tree '((cwd . "~/a") (name . "") (agent . "claude") (model . "opus") (effort . "") (remote . t))))
+      (agent-desk--form-draw)
+      (goto-char (point-max))
+      (insert "一行目\n二行目")
+      (agent-desk--form-draw)
+      (should (equal (agent-desk--written) "一行目\n二行目"))
+      (should (= (point) (point-max)))
+      (should-error (progn (goto-char (point-min)) (insert "x")) :type 'text-read-only)
+      (agent-desk-new-create)
+      (should (equal (pop sent) '("/api/new" (cwd . "~/a") (name . "") (agent . "claude") (remote . t) (message . "一行目\n二行目") (model . "opus") (effort . ""))))
+      (should-error (agent-desk-new-create) :type 'user-error) ; 起動している途中
+      (setq agent-desk--sending nil)
+      (setf (alist-get 'agent agent-desk--form) "codex" (alist-get 'remote agent-desk--form) nil)
+      (agent-desk-new-create)
+      (should (equal (cdr (pop sent)) '((cwd . "~/a") (name . "") (agent . "codex") (remote . :false) (message . "一行目\n二行目")))))))
+
+(ert-deftest agent-desk-notify-changes ()
+  (agent-desk-test--with-desk
+    (let* ((told nil) (agent-desk-notify-function (lambda (title body) (push (cons title body) told)))
+           (after (list (agent-desk-test--card "one" "done" '(title . "題")) (agent-desk-test--card "two" "permission" '(title . "許し")) (agent-desk-test--card "new" "done"))))
+      (cl-letf (((symbol-function 'agent-desk--watching-p) #'ignore))
+        (agent-desk--tell-changes agent-desk--cards after)
+        (should-not told) ; 入れていなければ知らせない
+        (agent-desk--save 'notify t)
+        (agent-desk--tell-changes agent-desk--cards after)
+        (should (equal told '(("two：許可待ち" . "許し")))))))) ; 変わったものだけ。初めて見たものは知らせない
+
+(ert-deftest agent-desk-themes-are-complete ()
+  (pcase-dolist (`(,name . ,theme) agent-desk-themes)
+    (dolist (role '(:bg :fg :bright :dim :rule :accent :green :cyan :amber :red :magenta :select :region :bar :code
+                        :key-bg :key-fg :ask-bg :ask-fg :add :del :add-hi :del-hi))
+      (should (string-match-p "\\`#[0-9a-f]\\{6\\}\\'" (or (plist-get theme role) ""))))
+    (should (and (symbolp name) (plist-get theme :logo) (= 3 (length (plist-get theme :words)))))
+    (pcase-dolist (`(,_ ,_ . ,attributes) agent-desk--faces) ; 色の名前が残っていないか
+      (should-not (seq-some (lambda (v) (and (symbolp v) (not (keywordp v)) (not (memq v '(t bold nil))))) (cdar (agent-desk--face-spec attributes theme))))))
+  (unwind-protect
+      (progn (agent-desk--apply-theme 'plan9)
+             (should (equal (agent-desk--style :bg) "#ffffea"))
+             (agent-desk-test--with-desk (setq agent-desk--theme 'plan9) (should (string-match-p "New Get Look Del" (agent-desk--tree-text 46))))
+             (agent-desk--apply-theme 'nothing)
+             (should (eq agent-desk--theme 'phosphor)))
+    (agent-desk--apply-theme 'phosphor)))
+
+(ert-deftest agent-desk-small-texts ()
+  (should (equal (agent-desk--span 59) "0分"))
+  (should (equal (agent-desk--span 5400) "1時間30分"))
+  (should (equal (agent-desk--wrap "あいうえお かきくけこ" 10 3) '("あいうえお" "かきくけこ")))
+  (should (equal (length (agent-desk--wrap (make-string 200 ?x) 10 3)) 3))
+  (should-not (agent-desk--wrap "" 10 3)))
+
 (provide 'agent-desk-test)
 ;;; agent-desk-test.el ends here
