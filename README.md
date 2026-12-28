@@ -111,3 +111,9 @@ cd emacs && make   # Emacs の画面（バイトコンパイルとテスト）
 ```
 
 会話の相手を最初に起動する（「会話を始める」）と、Claude Code が `agent-desk` のリポジトリを信頼するか聞いてくる。右の欄の「画面」を開き、↓ と Enter で答える。
+
+## ライセンス
+
+Copyright (C) 2026 桂市兵衛
+
+GPL v3 以降（GPL-3.0-or-later）。全文は [LICENSE](LICENSE)。

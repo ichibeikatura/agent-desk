@@ -1,6 +1,7 @@
 ;;; agent-desk.el --- agent-desk を Emacs で見て返事をする  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026 桂市兵衛
+;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Author: 桂市兵衛
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1"))
