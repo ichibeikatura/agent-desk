@@ -13,6 +13,7 @@ zellij で動く Claude Code（ほかの AI の CLI は対象にしない）を�
 - `/model`・`/effort` はセッションの中から打っても `~/.claude/settings.json` に全体の既定として保存される（2.1.357 で実測）。打つ前に `model`・`effortLevel`・`modelSettings` を覚えておき、打ったあと戻す（`claude_info.Info.model_snapshot`・`restore_models`）。動いているセッションのモデルは、戻しても変わらない
 - 終える手順は zellij-send の `zellij-send-quit` に合わせる：作業中・質問・許可待ちならログを頼まず断る。質問の画面に `/exit` を打ち込まない（選択の確定になる）。ログが書き終わらなければ消さずに残す
 - 打ち込みの作法は zellij-send の実測に合わせる：本文は `paste` のあと 0.3 秒おいて Enter（`write 13`）。Claude Code の選択肢は数字のキー1つを `write` で送り、Enter を足さない（`~/Documents/github/zellij-send/zellij-send-core.el` の `[:number-keys]` の実測メモ）
+- 直接操作（ブラウザの「直接操作」、Emacs の `k`）は、本人が始めたときだけ入る（質問が出ても、窓やフォーカスを勝手に奪わない）。文字は1字ずつ `/api/key` の `char` で、キーは `server.KEYS` にある名前だけを受ける。抜ける判定は `launch.screen_state` が `ready` に戻ったかだけで見て、画面の中身は解釈しない
 - サーバーは 127.0.0.1 だけで待つ。API は起動ごとの合言葉（`X-Desk-Token`）と Host（`localhost:<port>` か `127.0.0.1:<port>`）を確かめる。この確かめを外さない
 - 画面はポーリングで要素を作り直さずに中身だけ書き換える（返事の欄に書きかけの文を消さないため）。選び直すときは書きかけの文を選んでいたものごとに預ける
 - サーバーは launchd で起動しない（`~/Documents` が読めず、作業ログが出ない）。画面からの問い合わせが10分ないと自分で止まる（`--idle`）。起動は `desk`（`~/.bin/desk` → `desk.sh`）

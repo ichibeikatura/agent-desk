@@ -217,6 +217,15 @@ def screen_options(screen):
     return run if len(run) >= 2 else []
 
 
+def risky_digits(screen):
+    """10 番以降もある一覧で、押すと「10」などの頭の数字だけで決まってしまう数字。画面のいちばん下の一覧だけを見る。"""
+    for line in reversed(screen.splitlines()[-40:]):
+        m = re.match(r"^\s*(?:[❯›>]\s*)?(\d{1,3})\.\s+\S", line)
+        if m:
+            return {str(n)[0] for n in range(10, int(m.group(1)) + 1)}
+    return set()
+
+
 def local_day(stamp):
     """会話記録の時刻（UTC の ISO 形式）を、この Mac の日付にする。"""
     try:

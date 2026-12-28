@@ -1001,7 +1001,14 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
                                 "\n"))
                       choices)
          (concat " " (agent-desk--face (if (cdr questions) "質問が複数あります。" "番号では答えられない画面です。") 'agent-desk-dim)
-                 (agent-desk--key-label "k" "キーをそのまま届けて答える") "\n"))))))
+                 (agent-desk--key-label "k" "直接操作で答える") "\n"))))))
+
+(defun agent-desk--direct-p (card)
+  "CARD が、番号1つでは答えられない質問か許可を待っているか。画面をまだ読んでいなければ nil。"
+  (and (agent-desk--waiting-p card) (not (agent-desk--choices card))
+       (or (and (eq (agent-desk--state card) 'asking) (alist-get 'question card))
+           (equal (car agent-desk--options) (agent-desk--key card)))
+       t))
 
 (defun agent-desk--line (name text &optional face)
   "「NAME TEXT」の1行。TEXT が空なら空。"
@@ -1288,6 +1295,18 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
 
 (defun agent-desk--header (tab &optional extra)
   "右の窓の上の帯。TAB は出しているもの、EXTRA は名前の後ろに足す文。"
+  (if (bound-and-true-p agent-desk-keys-mode) (agent-desk--keys-header)
+    (agent-desk--plain-header tab extra)))
+
+(defun agent-desk--keys-header ()
+  "直接操作の間の、右の窓の上の帯。"
+  (concat (agent-desk--face " 直接操作中 " 'agent-desk-ask-key)
+          (agent-desk--face (format " → %s  " (if (eq (agent-desk--kind) 'manager) "会話の相手" (alist-get 'session (agent-desk--current)))) 'agent-desk-bright)
+          (agent-desk--key-label "C-g" "戻る") (agent-desk--key-label "C-o" "日本語を書いて届ける")
+          (agent-desk--face "文字・↑↓←→・RET・TAB・S-TAB・DEL・ESC が届く。数字は押した瞬間に決まる" 'agent-desk-dim)))
+
+(defun agent-desk--plain-header (tab &optional extra)
+  "直接操作でないときの帯。TAB と EXTRA は `agent-desk--header' と同じ。"
   (let* ((kind (agent-desk--kind)) (card (agent-desk--current)) (info (and card (assq (agent-desk--state card) agent-desk--states)))
          (plain (lambda (badge name) (concat (agent-desk--face (format " %s " badge) 'agent-desk-key) " " (agent-desk--face name 'agent-desk-bright)))))
     (concat
@@ -1303,7 +1322,6 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
        ('manager (funcall plain "TALK" "いま動いているもの"))
        (_ (agent-desk--face " ---- " 'agent-desk-dim)))
      (if extra (agent-desk--face (concat "  " extra) 'agent-desk-cyan) "")
-     (when (bound-and-true-p agent-desk-keys-mode) (agent-desk--face "  <KEYS LIVE: C-g で戻る> " 'agent-desk-ask-key))
      (agent-desk--right
       (mapconcat (pcase-lambda (`(,name ,key ,label ,command))
                    (propertize (if (eq name tab) (agent-desk--face (format " %s " label) 'agent-desk-key)
@@ -1404,7 +1422,8 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
            (unless (equal key (car agent-desk--screen)) (when (eq (agent-desk--tab-now) 'screen) (setq agent-desk--jump t)))
            (setq agent-desk--screen (cons key (alist-get 'screen data))
                  agent-desk--options (cons key (alist-get 'options data)))
-           (agent-desk--paint-view)))
+           (agent-desk--paint-view)
+           (agent-desk--keys-watch (alist-get 'state data))))
        (lambda (_reason) (funcall end))))))
 
 (defun agent-desk--load-history ()
@@ -1563,8 +1582,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
 (defun agent-desk--select (key &optional force)
   "KEY を選ぶ。もう選んでいても、FORCE なら右に出し直す。"
   (when (or force (not (equal key agent-desk--selected)))
-    (when-let* ((view (get-buffer agent-desk--view-name)))
-      (with-current-buffer view (when (bound-and-true-p agent-desk-keys-mode) (agent-desk-keys-mode -1))))
+    (agent-desk--keys-stop) ; 届け先が変わったまま続けない
     (setq agent-desk--selected key agent-desk--jump t agent-desk--answered nil)
     (agent-desk--show-view)
     (agent-desk--paint)
@@ -1633,6 +1651,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
     ('manager (setq agent-desk--manager-tab (if (eq tab 'history) 'talk tab)))
     (_ (user-error "左でエージェントを選んでください")))
   (setq agent-desk--jump t)
+  (unless (eq (agent-desk--tab-now) 'screen) (agent-desk--keys-stop))
   (agent-desk--show-view)
   (agent-desk--paint-view)
   (agent-desk--load-body))
@@ -1664,8 +1683,11 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
   "待っている質問か許可に、番号 N（文字列）で答える。"
   (interactive (list (char-to-string (event-basic-type last-command-event))))
   (let ((card (agent-desk--current-or-error)))
-    (cond ((not (agent-desk--waiting-p card)) (user-error "質問も許可も待っていません（キーをそのまま送るなら k）"))
-          ((not (assoc n (agent-desk--choices card))) (user-error "%s 番の選択肢は読み取れていません（キーをそのまま送るなら k）" n))
+    (cond ((not (agent-desk--waiting-p card)) (user-error "質問も許可も待っていません（直接操作するなら k）"))
+          ((agent-desk--direct-p card)
+           (agent-desk-keys)
+           (message "番号1つでは答えられない画面なので、直接操作にしました（%s はまだ届けていません。C-g で戻る）" n))
+          ((not (assoc n (agent-desk--choices card))) (user-error "%s 番の選択肢は読み取れていません（直接操作するなら k）" n))
           ;; 続けて押した2つめが、次の画面の答えにならないように
           ((and agent-desk--answered (< (- (float-time) agent-desk--answered) 1.5)) (user-error "いま答えたところです"))
           (t (setq agent-desk--answered (float-time))
@@ -1802,7 +1824,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
   '(("選ぶ" ("n p" "下・上のものを選ぶ") ("N" "次の返事待ちへ") ("a" "会話（いま動いているもの）") ("v" "全体像") ("u" "Claude の使用量と設定")
      ("TAB" "左：節を畳む・開く／右：次の札へ") ("RET" "左：右の窓へ／右：札を押す・返事を開く"))
     ("見る" ("s" "今の画面") ("h" "履歴（会話では、話した中身）") ("d" "変更") ("w" "折り返しの入り切り") ("g" "取り直す・サーバーを起動する"))
-    ("答える" ("r" "返事を書く・会話で話す（C-c C-c か Shift+Enter で送る）") ("1-9" "質問・許可の選択肢に答える") ("k" "キーをそのまま届ける（C-g で戻る）") ("i" "中断（Esc）"))
+    ("答える" ("r" "返事を書く・会話で話す（C-c C-c か Shift+Enter で送る）") ("1-9" "質問・許可の選択肢に答える") ("k" "直接操作：打った字とキーを全部そのまま届ける（C-g で戻る。C-o で日本語）") ("i" "中断（Esc）"))
     ("動かす" ("c" "新しい作業を始める") ("Q" "終える（作業ログを書かせるか選ぶ）") ("m e" "モデル・考える深さを変える") ("T" "状況を整理させる（AI、1〜2分）"))
     ("画面" ("t" "次のテーマ（C-u t で名前から選ぶ）") ("b" "通知の入り切り") ("z" "zellij-send の黒板") ("o" "ブラウザで開く") ("q" "閉じる"))
     ("変更の中" ("m" "行かファイルにメモ") ("M" "メモを全部消す") ("C-c C-c" "メモを返事にまとめる") ("TAB" "ファイルを畳む・開く") ("RET" "ファイルを開く") ("s q" "戻る")))
@@ -1999,62 +2021,112 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
                          (agent-desk--soon))
                        (lambda (reason) (message "[%s] 終えられません：%s" (agent-desk--name card) reason))))))
 
-;;; キーをそのまま届ける
+;;; 直接操作：打った字とキーを、選んでいるペインに全部そのまま届ける
 
-(defvar agent-desk--key-queue nil "送るのを待っている (カード . キー)。")
+(defconst agent-desk--keys-poll 0.4 "直接操作の間、画面を取り直す間（秒）。")
+(defconst agent-desk--keys-echo 0.08 "キーを届けてから、画面を取り直すまで（秒）。")
+
+(defvar agent-desk--key-queue nil "送るのを待っている (カード . 送る項目)。")
 (defvar agent-desk--key-sending nil "キーを送っている途中か。")
+(defvar agent-desk--keys-timer nil "直接操作の間の取り直し。")
+(defvar agent-desk--keys-opened nil "直接操作の間に、入力待ちでない画面（質問や一覧）を見たか。")
+(defvar agent-desk--keys-calm 0 "そのあと、入力待ちの画面を続けて見た回数。")
 
 (defun agent-desk--pump-keys ()
   "待っているキーを、押した順に1つずつ送る。"
   (when (and agent-desk--key-queue (not agent-desk--key-sending))
     (setq agent-desk--key-sending t)
-    (pcase-let ((`(,card . ,key) (pop agent-desk--key-queue)))
-      (agent-desk--api "/api/key" (cons (cons 'key key) (agent-desk--target card))
+    (pcase-let ((`(,card . ,press) (pop agent-desk--key-queue)))
+      (agent-desk--api "/api/key" (append press (agent-desk--target card))
                        (lambda (_)
                          (setq agent-desk--key-sending nil)
-                         (if agent-desk--key-queue (agent-desk--pump-keys) (agent-desk--soon)))
+                         (if agent-desk--key-queue (agent-desk--pump-keys)
+                           (run-at-time agent-desk--keys-echo nil #'agent-desk--load-screen)))
                        (lambda (reason)
                          (setq agent-desk--key-sending nil agent-desk--key-queue nil) ; 途中が抜けたまま続けない
                          (message "agent-desk: %s" reason))))))
 
-(defun agent-desk--pass (key)
-  "KEY を選んでいるペインに届けるコマンド。"
-  (lambda ()
-    (interactive)
-    (setq agent-desk--key-queue (append agent-desk--key-queue (list (cons (agent-desk--current-or-error) key))))
+(defun agent-desk--press (&rest presses)
+  "PRESSES（送る項目の連想リスト）を、選んでいるペインに順に届ける。"
+  (let ((card (agent-desk--current-or-error)))
+    (setq agent-desk--key-queue (append agent-desk--key-queue (mapcar (lambda (press) (cons card press)) presses)))
     (agent-desk--pump-keys)))
 
+(defun agent-desk--char-press (char)
+  "文字 CHAR を届ける項目。"
+  (cond ((<= ?0 char ?9) `((key . ,(string char)) (typed . t)))
+        ((eq char ?\s) '((key . "space")))
+        (t `((char . ,(string char))))))
+
+(defun agent-desk--pass (key)
+  "KEY を選んでいるペインに届けるコマンド。"
+  (lambda () (interactive) (agent-desk--press `((key . ,key)))))
+
+(defun agent-desk-keys-char ()
+  "打った字を、選んでいるペインに届ける。"
+  (interactive)
+  (agent-desk--press (agent-desk--char-press last-command-event)))
+
+(defun agent-desk-keys-text (text)
+  "ミニバッファで書いた TEXT（日本語入力が使える）を、Enter を足さずに1字ずつ届ける。"
+  (interactive (list (read-string "届ける文（Enter は足さない）：" nil nil nil t)))
+  (apply #'agent-desk--press (mapcar #'agent-desk--char-press (append text nil))))
+
 (defvar agent-desk-keys-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map [remap self-insert-command] #'undefined)
-    (suppress-keymap map)
-    (pcase-dolist (`(,key . ,name) '(("<up>" . "up") ("<down>" . "down") ("RET" . "enter") ("<return>" . "enter")
-                                     ("TAB" . "tab") ("<tab>" . "tab") ("SPC" . "space") ("<escape>" . "esc")))
+  (let ((map (make-keymap)))
+    ;; 字は全部届ける（右の窓のふだんのキーより先に効かせる）
+    (set-char-table-range (nth 1 map) '(?\s . ?~) #'agent-desk-keys-char)
+    (set-char-table-range (nth 1 map) (cons #xa0 (max-char)) #'agent-desk-keys-char)
+    (pcase-dolist (`(,key . ,name) '(("<up>" . "up") ("<down>" . "down") ("<right>" . "right") ("<left>" . "left")
+                                     ("C-p" . "up") ("C-n" . "down") ("C-f" . "right") ("C-b" . "left")
+                                     ("RET" . "enter") ("<return>" . "enter") ("TAB" . "tab") ("<tab>" . "tab")
+                                     ("<backtab>" . "backtab") ("S-<tab>" . "backtab") ("DEL" . "backspace") ("<backspace>" . "backspace")
+                                     ("<escape>" . "esc")))
       (define-key map (kbd key) (agent-desk--pass name)))
-    (dotimes (i 9) (define-key map (number-to-string (1+ i)) (agent-desk--pass (number-to-string (1+ i)))))
-    (dolist (letter (append "nprshdgikwzoqN?acvutbmeTQ" nil)) (define-key map (char-to-string letter) #'agent-desk-keys-hint))
+    (define-key map (kbd "C-o") #'agent-desk-keys-text)
     (define-key map (kbd "C-g") #'agent-desk-keys-off)
     map)
-  "キーをそのまま届けている間のキー。")
+  "直接操作の間のキー。")
 
 (define-minor-mode agent-desk-keys-mode
-  "↑ ↓ Enter Tab Space Esc と 1〜9 を、選んでいるペインにそのまま届ける。\\`C-g' で戻る。"
+  "直接操作：打った字とキーを、選んでいるペインに全部そのまま届ける。\\`C-g' で戻る。
+日本語は、\\`C-o' でミニバッファに書いて届ける（このバッファは書き換えられないので）。"
   :keymap agent-desk-keys-mode-map
+  (when agent-desk--keys-timer (cancel-timer agent-desk--keys-timer))
+  (setq agent-desk--keys-opened nil agent-desk--keys-calm 0
+        agent-desk--keys-timer (and agent-desk-keys-mode (run-with-timer agent-desk--keys-poll agent-desk--keys-poll #'agent-desk--keys-tick)))
+  (unless agent-desk-keys-mode (setq agent-desk--key-queue nil))
   (setq header-line-format (string-replace "%" "%%" (agent-desk--header (agent-desk--tab-now)))))
 
-(defun agent-desk-keys-hint ()
-  "届けられないキーだと知らせる。"
-  (interactive)
-  (message "届くのは ↑ ↓ Enter Tab Space Esc 1〜9 だけです。C-g で戻ります"))
+(defun agent-desk--keys-on-p ()
+  "直接操作の間か。"
+  (when-let* ((buffer (get-buffer agent-desk--view-name))) (buffer-local-value 'agent-desk-keys-mode buffer)))
+
+(defun agent-desk--keys-tick ()
+  "直接操作の間、画面を取り直す。右の窓が見えなくなったらやめる。"
+  (if (and (agent-desk--keys-on-p) (get-buffer-window agent-desk--view-name 'visible)) (agent-desk--load-screen)
+    (agent-desk--keys-stop)))
+
+(defun agent-desk--keys-stop (&optional said)
+  "直接操作をやめ、SAID があれば知らせる。"
+  (if (agent-desk--keys-on-p) (with-current-buffer agent-desk--view-name (agent-desk-keys-mode -1) (when said (message "%s" said)))
+    (when agent-desk--keys-timer (cancel-timer agent-desk--keys-timer) (setq agent-desk--keys-timer nil))))
+
+(defun agent-desk--keys-watch (state)
+  "画面の STATE を見て、質問や一覧の画面から入力待ちに戻っていれば、直接操作をやめる。
+描き直しの途中を見ないよう、2回続けて確かめる。"
+  (when (agent-desk--keys-on-p)
+    (cond ((not (equal state "ready")) (setq agent-desk--keys-opened t agent-desk--keys-calm 0))
+          ((and agent-desk--keys-opened (>= (cl-incf agent-desk--keys-calm) 2))
+           (agent-desk--keys-stop "入力待ちに戻ったので、直接操作を終えました")))))
 
 (defun agent-desk-keys-off ()
-  "キーをそのまま届けるのをやめる。"
+  "直接操作をやめる。"
   (interactive)
-  (agent-desk-keys-mode -1)
-  (message "キーを届けるのをやめました"))
+  (agent-desk--keys-stop "直接操作をやめました"))
 
 (defun agent-desk-keys ()
-  "右の窓に移り、キーをそのまま届ける。"
+  "右の窓に移り、直接操作を始める。"
   (interactive)
   (agent-desk--current-or-error)
   (unless (and (eq (agent-desk--tab-now) 'screen) (get-buffer-window agent-desk--view-name 'visible)) (agent-desk-screen))
@@ -2105,9 +2177,12 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
       (when (memq (agent-desk--tab-now) '(screen talk)) (agent-desk--to-end view)))))
 
 (defun agent-desk-reply ()
-  "選んでいるエージェントへの返事を書く。"
+  "選んでいるエージェントへの返事を書く。番号1つでは答えられない質問を待っていれば、直接操作にする。"
   (interactive)
-  (agent-desk--open-reply (agent-desk--current-or-error)))
+  (let ((card (agent-desk--current-or-error)))
+    (if (not (agent-desk--direct-p card)) (agent-desk--open-reply card)
+      (agent-desk-keys)
+      (message "番号1つでは答えられない画面なので、直接操作にしました（C-g で戻る）"))))
 
 (defun agent-desk--close-reply-window (buffer)
   "BUFFER の窓を閉じ、ツリーへ戻る。"

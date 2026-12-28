@@ -197,3 +197,9 @@ table.list select { font: inherit; font-size: 12px; }
 .pane.status .usage .srow { grid-template-columns: 180px 1fr 260px; }
 #detail .sub .mprefs { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; font-size: 12px; color: var(--sub); }
 #detail .sub .mprefs select { font: inherit; }
+#detail .live { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 8px; border: 2px solid var(--working); border-radius: 6px; font-size: 12px; }
+#detail .live[hidden] { display: none; }
+#detail .live .where { color: var(--working); font-size: 13px; }
+#detail .live .hint { color: var(--sub); }
+#detail .live input { font: inherit; font-size: 13px; width: 190px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); }
+#detail.livemode .pane.screen { box-shadow: inset 0 0 0 2px var(--working); }

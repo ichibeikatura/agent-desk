@@ -184,6 +184,8 @@ function tabsFor() { return isStatus() ? ["status"] : isManager() ? ["talk", "sc
 
 function select(key, tab) {
   if (key !== view.key) {
+    stopLive();
+    live.note = "";
     view.drafts.set(view.key, $(".reply textarea").value);
     $(".reply textarea").value = view.drafts.get(key) || "";
     view.key = key;
@@ -211,7 +213,8 @@ function setTab(tab) {
     b.classList.toggle("on", b.dataset.tab === tab);
   });
   detail.querySelectorAll(".body .pane").forEach(p => { p.hidden = !p.classList.contains(tab); });
-  $(".keys").hidden = tab !== "screen";
+  if (tab !== "screen") stopLive();
+  paintLive();
   if (changed && tab === "screen") loadScreen(true);
   if (changed && tab === "history") loadHistory();
   if (changed && tab === "talk") { view.talkSig = ""; paintTalk(); }
@@ -246,6 +249,8 @@ function paintDetail() {
   gone.hidden = !!card || manager || !view.loaded;
   gone.textContent = card || manager ? "" : quit && quit.end && !quit.error ? "このセッションは終えました。" : "このセッションはもうありません。";
   if (!card && !manager) detail.querySelectorAll(".body .pane:not(.gone)").forEach(p => { p.hidden = true; });
+  if (!card) stopLive();
+  $(".live-on").disabled = !card;
   if (manager && view.manager.error) showError(view.manager.error);
   renderAsk();
   if (view.tab === "talk") paintTalk();
@@ -345,7 +350,7 @@ async function renderAsk() {
                  el("div", { className: "options" }, ...(qs[0].options || []).map((o, i) => optionButton(i + 1, o.label, o.description))));
     } else {
       for (const one of qs) box.append(el("div", { className: "q" }, one.question || ""));
-      box.append(el("div", {}, "質問が複数あるか、複数選べる質問です。画面の下のキーで答えてください。"));
+      box.append(el("div", {}, "質問が複数あるか、複数選べる質問です。 ", liveButton()));
       setTab("screen");
     }
   } else if (card.state === "permission" || card.state === "asking") {
@@ -355,20 +360,24 @@ async function renderAsk() {
       const { options } = await api(`/api/screen?${q(card)}`);
       if (box.dataset.sig !== sig) return;
       if (options.length) box.append(el("div", { className: "options" }, ...options.map(o => optionButton(o.n, o.label))));
-      else { box.append(el("div", {}, "選択肢を読み取れませんでした。画面の下のキーで答えてください。")); setTab("screen"); }
+      else { box.append(el("div", {}, "番号では答えられない画面です。 ", liveButton())); setTab("screen"); }
     } catch (e) { showError(e); }
   }
 }
 
 // ---- 画面・履歴・会話 ----
 
+let screenAsked = 0, screenShown = 0;  // 頼んだ順。遅れて届いた古い画面で、新しい画面を上書きしない
+
 async function loadScreen(jump) {
   const card = current();
   if (view.tab !== "screen" || !card) return;
-  const key = view.key;
+  const key = view.key, turn = ++screenAsked;
   try {
-    const { screen } = await api(`/api/screen?${q(card)}&n=${SCREEN_LINES}`);
-    if (key !== view.key) return;
+    const { screen, state } = await api(`/api/screen?${q(card)}&n=${SCREEN_LINES}`);
+    if (key !== view.key || turn < screenShown) return;
+    screenShown = turn;
+    watchLive(state);
     const pre = $(".screen pre"), box = $(".screen");
     const atEnd = jump || box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
     pre.textContent = screen.replace(/─{24,}/g, "─".repeat(24));  // 罫線は端末の幅（320桁）だけあるので縮める
@@ -722,6 +731,106 @@ async function refreshStatus() {
   } catch (e) { document.getElementById("status").textContent = "状況を読めません：" + e.message; }
 }
 
+// ---- 直接操作：打った字とキーを、選んでいるペインに全部そのまま届ける ----
+
+const LIVE_POLL = 400;  // 直接操作の間、画面を取り直す間（ミリ秒）
+const LIVE_ECHO = 80;  // キーを届けてから、画面を取り直すまで
+const LIVE_KEYS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "enter", Escape: "esc",
+                    Tab: "tab", Backspace: "backspace", " ": "space" };
+const LIVE_PASTE = 200;  // これより長い貼り付けは断る（1字ずつ届けるので）
+const live = { key: null, opened: false, calm: 0, timer: 0, note: "" };
+const keyQueue = [];
+let keySending = false, echoTimer = 0;
+
+// 待っているキーを、押した順に1つずつ届ける。つまずいたら残りは捨てる（途中が抜けたまま続けない）
+async function pumpKeys() {
+  if (keySending) return;
+  keySending = true;
+  showError("");
+  while (keyQueue.length) {
+    try { await api("/api/key", keyQueue.shift()); }
+    catch (e) { keyQueue.length = 0; showError(e); }
+  }
+  keySending = false;
+  clearTimeout(echoTimer);
+  echoTimer = setTimeout(() => loadScreen(), LIVE_ECHO);
+}
+
+function pass(...presses) {
+  const card = current();
+  if (!card) return;
+  for (const press of presses) keyQueue.push({ s: card.session, p: card.pane, ...press });
+  pumpKeys();
+}
+
+const press = (name) => /^[0-9]$/.test(name) ? { key: name, typed: true } : { key: name };
+const liveButton = () => el("button", { type: "button", onclick: startLive }, "直接操作で答える");
+
+function startLive() {
+  if (!current()) return;
+  setTab("screen");
+  clearInterval(live.timer);
+  Object.assign(live, { key: view.key, opened: false, calm: 0, note: "", timer: setInterval(() => loadScreen(), LIVE_POLL) });
+  paintLive();
+  $(".live-input").value = "";
+  $(".live-input").focus();
+  loadScreen(true);
+}
+
+function stopLive(note) {
+  if (!live.key) return;
+  clearInterval(live.timer);
+  live.key = null;
+  keyQueue.length = 0;
+  live.note = note || "";
+  // 続けて打った字は、ペインではなく返事の欄に入るようにする
+  if (document.activeElement === $(".live-input")) $(".reply textarea").focus({ preventScroll: true });
+  paintLive();
+}
+
+// 質問や一覧の画面が出て、入力待ちに戻ったら抜ける（描き直しの途中を見ないよう、2回続けて確かめる）
+function watchLive(state) {
+  if (!live.key) return;
+  if (state !== "ready") { live.opened = true; live.calm = 0; }
+  else if (live.opened && ++live.calm >= 2) stopLive("入力待ちに戻ったので、直接操作を終えました。");
+}
+
+function paintLive() {
+  const on = !!live.key;
+  $(".live").hidden = !on;
+  $(".keys").hidden = on || view.tab !== "screen";
+  $(".where").textContent = on ? `直接操作中 → ${live.key === "manager" ? "会話の相手" : live.key.replace(" terminal_1", "").replace(" terminal_", " #")}` : "";
+  $(".keys .text").textContent = live.note || "画面を開いている間は、↑ ↓ Enter Esc Tab Space と数字キーだけがそのまま届きます（入力欄で打っているときは届きません）";
+  detail.classList.toggle("livemode", on);
+}
+
+function setupLive() {
+  const input = $(".live-input");
+  $(".live-on").addEventListener("click", startLive);
+  $(".live-off").addEventListener("click", () => stopLive());
+  // 変換を決めた字と貼り付けた字は、欄に入ったものを1字ずつ届けて空にする
+  const flush = () => {
+    const text = input.value;
+    if (!text || !live.key) return;
+    input.value = "";
+    if ([...text].length > LIVE_PASTE) return showError("長い文は、下の返事の欄から送ってください");
+    pass(...[...text].map(c => /^[0-9]$/.test(c) ? press(c) : { char: c }));
+  };
+  input.addEventListener("compositionend", () => setTimeout(flush, 0));
+  input.addEventListener("input", (e) => { if (!e.isComposing) setTimeout(flush, 0); });
+  input.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;  // 変換中。Safari は、変換を決める Enter を 229 で知らせる
+    if (e.ctrlKey && e.key === "g") { e.preventDefault(); return stopLive(); }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const name = e.key === "Tab" && e.shiftKey ? "backtab" : LIVE_KEYS[e.key] || (/^[0-9]$/.test(e.key) ? e.key : null);
+    if (!name && [...e.key].length !== 1) return;
+    e.preventDefault();
+    pass(name ? press(name) : { char: e.key });
+  });
+  // ほかのところを押したらやめる（ブラウザの外へ移っただけなら続ける）
+  input.addEventListener("blur", () => setTimeout(() => { if (document.hasFocus() && document.activeElement !== input) stopLive(); }, 0));
+}
+
 // ---- 操作 ----
 
 function setupDetail() {
@@ -734,9 +843,8 @@ function setupDetail() {
   sendOnCmdEnter(area, () => send(area.value));
   $(".reply .esc").addEventListener("click", () => act("/api/key", { key: "esc" }));
   detail.querySelectorAll(".quick button").forEach(b => b.addEventListener("click", () => send(b.dataset.say)));
-  // 「画面」を開いている間は、キーボードのキーをそのままエージェントに届ける（入力欄で打っているときと、⌘・Ctrl・Option・Shift つきは届けない）
+  // 「画面」を開いている間は、選ぶのに使うキーだけ、直接操作でなくても届ける（入力欄で打っているときと、⌘・Ctrl・Option・Shift つきは届けない）
   const KEYMAP = { ArrowUp: "up", ArrowDown: "down", Enter: "enter", Escape: "esc", Tab: "tab", " ": "space" };
-  let keyChain = Promise.resolve(), screenTimer = 0;
   document.addEventListener("keydown", (e) => {
     if (view.tab !== "screen" || isStatus() || !current() || e.isComposing) return;
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
@@ -744,10 +852,9 @@ function setupDetail() {
     const key = KEYMAP[e.key] || (/^[1-9]$/.test(e.key) ? e.key : null);
     if (!key) return;
     e.preventDefault();
-    keyChain = keyChain.then(() => act("/api/key", { key }));  // 押した順に届ける
-    clearTimeout(screenTimer);
-    screenTimer = setTimeout(() => keyChain.then(() => loadScreen()), 300);
+    pass(press(key));
   });
+  setupLive();
   detail.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
   $(".open-diff").addEventListener("click", () => current() && openDiff(current()));
   // 節（まとめ役・全体像・Claude）は見出しを押すと右に出し、▾ で畳む（畳んだかどうかはこのブラウザに覚えておく）

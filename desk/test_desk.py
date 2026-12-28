@@ -234,6 +234,38 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(z.call_args_list[0].args[-6:], ("--", "/bin/claude", "--remote-control", "w00", "--model", "opus"))
         self.assertEqual(got, {"session": "w00", "pane": "terminal_1", "state": "timeout", "sent": False})
 
+    def test_keys(self):
+        desk = server.Desk()
+        ten = "Pick\n" + "\n".join("  %s %d. item" % ("❯" if n == 1 else " ", n) for n in range(1, 13))
+        with mock.patch.object(desk, "check"), mock.patch.object(desk, "screen", return_value=ten), mock.patch.object(server, "zellij") as z:
+            for name in ("left", "backspace", "backtab", "0"):
+                desk.key("a", "terminal_1", name)
+            desk.char("a", "terminal_1", "x")
+            desk.char("a", "terminal_1", "漢")
+            self.assertEqual([c.args[7:] for c in z.call_args_list],
+                             [("27", "91", "68"), ("127",), ("27", "91", "90"), ("48",), ("120",), ("230", "188", "162")])
+            z.reset_mock()
+            for bad in ("xy", "", "\r", "\x1b", "\n", None, 3):
+                with self.assertRaises(server.Problem):
+                    desk.char("a", "terminal_1", bad)
+            for bad in ("ctrl-c", "x", "10"):
+                with self.assertRaises(server.Problem):
+                    desk.key("a", "terminal_1", bad)
+            with self.assertRaises(server.Problem):  # 「10」のつもりの 1 で決まるのを防ぐ
+                desk.key("a", "terminal_1", "1", typed=True)
+            z.assert_not_called()
+            desk.key("a", "terminal_1", "2", typed=True)
+            desk.key("a", "terminal_1", "1")  # 選択肢のボタンを押したとき
+            self.assertEqual(z.call_count, 2)
+            box = "─" * 20
+            desk.screen.return_value = ten + "\n" + box + "\n❯ \n" + box  # 入力待ちなら、上の本文に番号があっても打てる
+            desk.key("a", "terminal_1", "1", typed=True)
+
+    def test_risky_digits(self):
+        self.assertEqual(store.risky_digits("  1. a\n  2. b"), set())
+        self.assertEqual(store.risky_digits(" 21. b"), {"1", "2"})
+        self.assertEqual(store.risky_digits(" 12. 本文\n\n ❯ 1. Yes\n   2. No"), set())
+
     def test_send_guard(self):
         desk = server.Desk()
         with mock.patch.object(desk, "check"), mock.patch.object(desk, "find", return_value={"state": "permission"}), \

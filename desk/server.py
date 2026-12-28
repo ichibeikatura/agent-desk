@@ -28,8 +28,12 @@ QUIT_LOG_WAIT = 180  # 終える前に書かせた作業ログを待つ上限（
 EXIT_WAIT = 10  # /exit のあとエージェントが落ちるのを待つ上限（zellij-send-quit-timeout と同じ）
 LOG_FILE = ".zellij-send/worklog-%Y-%m-%d.md"  # zellij-send-progress-log-file と同じ
 LOG_REQUEST = "ここまでの作業ログ（やったこと・途中の判断・未解決の点）を "
-KEYS = {"enter": [13], "esc": [27], "tab": [9], "space": [32], "up": [27, 91, 65], "down": [27, 91, 66],
-        **{str(n): [48 + n] for n in range(1, 10)}}
+# 数字はキー1つで `write` し、Enter を足さない（zellij-send の実測、2026-12-15、Claude Code v2.1.347 / zellij 0.46.1）：
+#   Bash の許可・AskUserQuestion の単一選択はその番号で確定、複数選択はチェックの切り替え。
+#   `paste` + Enter の数字は、選択ではなく会話への入力か自由入力の答えになる。
+KEYS = {"enter": [13], "esc": [27], "tab": [9], "backtab": [27, 91, 90], "space": [32], "backspace": [127],
+        "up": [27, 91, 65], "down": [27, 91, 66], "right": [27, 91, 67], "left": [27, 91, 68],
+        **{str(n): [48 + n] for n in range(10)}}
 
 
 class Problem(Exception):
@@ -158,12 +162,27 @@ class Desk:
             time.sleep(ENTER_DELAY)
             zellij("--session", session, "action", "write", "--pane-id", pane, "--", "13")
 
-    def key(self, session, pane, name):
+    def key(self, session, pane, name, typed=False):
+        """名前の付いたキーを1つ届ける。typed は、直接操作で本人が打ったもの（選択肢のボタンを押したのではない）。
+        数字は押した瞬間に決まるので、「10」のつもりの 1 で 1 番に決まる一覧では、打った数字を断る。"""
         if name not in KEYS:
             raise Problem("送れないキーです：%s" % name)
+        if typed and name.isdigit():
+            screen = self.screen(session, pane)
+            if launch.screen_state(screen) != "ready" and name in store.risky_digits(screen):
+                raise Problem("10 番以降もある一覧なので、%s は届けていません（押した瞬間に %s 番に決まるため）。↑ ↓ と Enter で選んでください" % (name, name))
+        self.write(session, pane, KEYS[name])
+
+    def char(self, session, pane, text):
+        """直接操作で打った文字を1つ届ける（日本語も）。改行や制御文字は受けない。"""
+        if not isinstance(text, str) or len(text) != 1 or not text.isprintable():
+            raise Problem("届けられるのは、文字1つずつです")
+        self.write(session, pane, text.encode())
+
+    def write(self, session, pane, data):
         self.check(session, pane)
         with self.lock:
-            zellij("--session", session, "action", "write", "--pane-id", pane, "--", *map(str, KEYS[name]))
+            zellij("--session", session, "action", "write", "--pane-id", pane, "--", *map(str, data))
 
     # ---- 終える ----
 
@@ -566,7 +585,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, {"cards": cards, "quits": self.desk.quit_report(), "now": time.time()})
             if url.path == "/api/screen":
                 screen = self.desk.screen(q["s"], q["p"], min(int(q.get("n") or 60), 400))
-                return self.reply(200, {"screen": screen, "options": store.screen_options(screen)})
+                return self.reply(200, {"screen": screen, "options": store.screen_options(screen), "state": launch.screen_state(screen)})
             if url.path == "/api/history":
                 card = self.desk.find(q["s"], q["p"])
                 found = store.history(card["transcript"]) if card["transcript"] else {"title": "", "turns": []}
@@ -601,7 +620,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/api/send":
                 self.desk.send(given["s"], given["p"], given["text"])
             elif self.path == "/api/key":
-                self.desk.key(given["s"], given["p"], given["key"])
+                if "char" in given:
+                    self.desk.char(given["s"], given["p"], given["char"])
+                else:
+                    self.desk.key(given["s"], given["p"], given["key"], typed=bool(given.get("typed")))
             elif self.path == "/api/new":
                 model, effort = str(given.get("model") or ""), str(given.get("effort") or "")
                 if model or effort:

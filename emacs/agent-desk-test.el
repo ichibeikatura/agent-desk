@@ -115,6 +115,60 @@
       (should-error (agent-desk-answer "1") :type 'user-error))
     (should (equal sent '(("/api/key" (key . "2") (s . "a") (p . "terminal_1")))))))
 
+(ert-deftest agent-desk-direct ()
+  "番号1つで答えられないときだけ、直接操作にする。"
+  (let* ((q '((question . "どれ") (options ((label . "甲")) ((label . "乙"))))) (agent-desk--options nil))
+    (should (agent-desk--direct-p (agent-desk-test--card "a" "asking" (cons 'question (list q q)))))
+    (should (agent-desk--direct-p (agent-desk-test--card "a" "asking" (cons 'question (list (cons '(multiSelect . t) q))))))
+    (should-not (agent-desk--direct-p (agent-desk-test--card "a" "asking" (cons 'question (list q)))))
+    (should-not (agent-desk--direct-p (agent-desk-test--card "a" "done")))
+    (should-not (agent-desk--direct-p (agent-desk-test--card "a" "permission"))) ; まだ画面を読んでいない
+    (setq agent-desk--options '("a terminal_1"))
+    (should (agent-desk--direct-p (agent-desk-test--card "a" "permission")))
+    (setq agent-desk--options '("a terminal_1" ((n . "1") (label . "Yes"))))
+    (should-not (agent-desk--direct-p (agent-desk-test--card "a" "permission"))))
+  (let* ((q '((question . "どれ") (options ((label . "甲"))))) (agent-desk--selected "a terminal_1") (begun 0)
+         (agent-desk--cards (list (agent-desk-test--card "a" "asking" (cons 'question (list q q))))))
+    (cl-letf (((symbol-function 'agent-desk-keys) (lambda () (cl-incf begun)))
+              ((symbol-function 'agent-desk--api) (lambda (&rest _) (error "届けてはいけない"))))
+      (agent-desk-answer "1")
+      (agent-desk-reply)
+      (should (= begun 2)))))
+
+(ert-deftest agent-desk-keys ()
+  (agent-desk-test--with-desk
+    (let ((agent-desk--view-name "*desk-test-view*") (agent-desk--selected "one terminal_1") (agent-desk--key-queue nil) (agent-desk--key-sending nil) waiting)
+      (cl-letf (((symbol-function 'agent-desk--api) (lambda (path body ok &rest _) (push (cons path body) sent) (setq waiting ok))))
+        (unwind-protect
+            (with-current-buffer (get-buffer-create agent-desk--view-name)
+              (agent-desk-view-mode)
+              (agent-desk-keys-mode 1)
+              (dolist (key '("a" "z" "/" "?" "0" "漢" "SPC")) (should (eq (key-binding (kbd key)) 'agent-desk-keys-char)))
+              (should (string-match-p "直接操作中.*one" (format "%s" header-line-format)))
+              (let ((last-command-event ?n)) (agent-desk-keys-char))
+              (should (equal sent '(("/api/key" (char . "n") (s . "one") (p . "terminal_1")))))
+              (agent-desk-keys-text "1 漢")
+              (should (= (length sent) 1)) ; 前のキーが届くまで待つ
+              (dotimes (_ 3) (funcall waiting nil))
+              (should (equal (mapcar #'cadr (reverse sent)) '((char . "n") (key . "1") (key . "space") (char . "漢"))))
+              ;; はじめから入力待ちなら続け、一覧が出て入力待ちに戻ったら抜ける
+              (dotimes (_ 5) (agent-desk--keys-watch "ready"))
+              (should agent-desk-keys-mode)
+              (dolist (state '(nil "ready" nil "ready")) (agent-desk--keys-watch state))
+              (should agent-desk-keys-mode)
+              (agent-desk--keys-watch "ready")
+              (should-not agent-desk-keys-mode)
+              (should-not agent-desk--keys-timer)
+              (should (eq (key-binding (kbd "n")) 'agent-desk-next))
+              ;; ほかのものを選んだら抜ける
+              (agent-desk-keys-mode 1)
+              (cl-letf (((symbol-function 'agent-desk--show-view) #'ignore) ((symbol-function 'agent-desk--paint) #'ignore))
+                (agent-desk--select "two terminal_1"))
+              (should-not agent-desk-keys-mode))
+          (when agent-desk--fetch-timer (cancel-timer agent-desk--fetch-timer))
+          (agent-desk--keys-stop)
+          (kill-buffer agent-desk--view-name))))))
+
 (ert-deftest agent-desk-reply-keeps-text-on-failure ()
   (let ((agent-desk--cards nil) (sent 0) fail)
     (with-temp-buffer

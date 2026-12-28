@@ -89,7 +89,14 @@
     </div>
     <div class="now"></div>
     <div class="ask"></div>
-    <p class="keys">画面を開いている間は、↑ ↓ Enter Esc Tab Space と数字キーがそのままエージェントに届きます（入力欄で打っているときは届きません）</p>
+    <div class="live" hidden>
+      <b class="where"></b>
+      <input type="text" class="live-input" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="打った字がそのまま届く欄" placeholder="ここで打つと、そのまま届く">
+      <span class="hint">文字・日本語・↑ ↓ ← →・Enter・Tab・Shift+Tab・Backspace・Esc が届きます。数字は押した瞬間に決まります</span>
+      <span class="grow"></span>
+      <button type="button" class="live-off">やめる（Ctrl+G）</button>
+    </div>
+    <p class="keys"><button type="button" class="live-on" title="打った字とキーを、全部そのまま届ける">直接操作</button> <span class="text"></span></p>
     <div class="quick">
       <button type="button" data-say="全体の状況を教えて。返事を待っているものから順に。">全体の状況</button>
       <button type="button" data-say="今日なにをしたか、./desk today を使ってセッションごとにまとめて。">今日のまとめ</button>
