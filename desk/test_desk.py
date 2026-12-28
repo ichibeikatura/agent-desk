@@ -3,7 +3,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import datetime, subprocess, time
-import claude_info, commands, diff, hook, launch, server, status, store
+import claude_info, commands, diff, hook, launch, layout, server, status, store
 
 ENV = {"ZELLIJ_SESSION_NAME": "work00", "ZELLIJ_PANE_ID": "1"}
 
@@ -654,6 +654,89 @@ class CommandTest(unittest.TestCase):
             z.assert_not_called()
             desk.send("a", "terminal_1", "/model opus", chosen=True)
             self.assertEqual(z.call_count, 2)
+
+
+class LayoutTest(unittest.TestCase):
+    """幅 40 桁のペインで、境目の場合を確かめる（zellij-send のテストから移した）。"""
+    def join(self, *lines, rule="─" * 40):
+        return layout.joined("\n".join(lines + (rule,))).split("\n")[:-1]
+
+    def test_english(self):
+        self.assertEqual(self.join("⏺ The quick brown fox and the lazy dog", "  jumps over the fence."),
+                         ["⏺ The quick brown fox and the lazy dog jumps over the fence."])
+        self.assertEqual(self.join("  Short line.", "  Next line."), ["  Short line.", "  Next line."])
+        self.assertEqual(self.join("  https://example.com/aaaaaaaaaaaaaaaaaaaaa", "  bbbb/cc"), ["  https://example.com/aaaaaaaaaaaaaaaaaaaaabbbb/cc"])
+        other = ["  The quick brown fox and the lazy dogs", "    jumps over the fence."]
+        self.assertEqual(self.join(*other), other)
+
+    def test_japanese(self):
+        for line in ("  " + "あ" * 19, "  " + "あ" * 18 + "a"):  # 40 桁と、全角が入らない 39 桁
+            self.assertEqual(self.join(line, "  いう", "  えお"), [line + "いう", "  えお"])
+            self.assertEqual(self.join(line, "  いう", rule="─" * 29 + " 名前つき ─"), [line + "いう"])
+        self.assertEqual(self.join("  " + "あ" * 10, "  いう"), ["  " + "あ" * 10, "  いう"])
+
+    def test_diff(self):
+        # 33 桁（40 − 7）で切れる。続きの行は行番号の欄が空白で、記号が付け直される
+        self.assertEqual(self.join("   12 -" + "a" * 26, "      -bc", "   13  d"), ["   12 -" + "a" * 26 + "bc", "   13  d"])
+        self.assertEqual(self.join("   12 +" + "a" * 25, "      +bc"), ["   12 +" + "a" * 25 + " bc"])  # 削られた空白を戻す
+        self.assertEqual(self.join("   12 +" + "a" * 25, "      +あ"), ["   12 +" + "a" * 25 + "あ"])  # 全角が入らずに余った1桁
+        self.assertEqual(self.join("   12 -" + "a" * 26, "      +bc"), ["   12 -" + "a" * 26, "      +bc"])
+
+    def test_leaves_others(self):
+        full = "  " + "あ" * 19
+        for after in ("  │ いう │", "  ⎿  いう", "  ❯ いう", ""):
+            self.assertEqual(self.join(full, after), [full, after])
+        self.assertEqual(layout.joined(full + "\n  いう"), full + "\n  いう")  # 罫線がなければ幅が判らない
+
+    def test_margin(self):
+        self.assertEqual(layout.readable("⏺ 一\n  二\n    三", True), "⏺ 一\n二\n  三")
+        ask = " ❯ 1. はい\n   2. いいえ"
+        self.assertEqual(layout.readable(ask, False), ask)
+
+
+class SizeTest(unittest.TestCase):
+    def test_size_file(self):
+        with tempfile.NamedTemporaryFile("w+") as f, mock.patch.object(launch, "SIZE_FILE", f.name):
+            for text, size in (("", launch.SIZE), ("200x90\n", (200, 90)), ("おおきく", launch.SIZE), ("0x0", launch.SIZE)):
+                f.seek(0); f.truncate(); f.write(text); f.flush()
+                self.assertEqual(launch.session_size(), size)
+
+    def test_extent(self):
+        pane = {"is_plugin": False, "is_floating": False, "pane_x": 0, "pane_y": 1, "pane_columns": 100, "pane_rows": 28}
+        plugin = {**pane, "is_plugin": True, "pane_y": 13, "pane_rows": 240}
+        self.assertEqual(launch.extent([pane, plugin, {**pane, "is_floating": True, "pane_rows": 90}]), (100, 29))
+        self.assertIsNone(launch.extent([plugin]))
+        self.assertTrue(launch.shrunk((100, 29), (320, 500)))
+        self.assertFalse(launch.shrunk((320, 499), (320, 500)))
+        self.assertFalse(launch.shrunk(None, (320, 500)))
+
+    def test_clients(self):
+        head = "CLIENT_ID  ZELLIJ_PANE_ID RUNNING_COMMAND\n"
+        self.assertEqual([launch.clients(head), launch.clients(head + "1  terminal_0  claude\n"), launch.clients(""), launch.clients("Session 'x' not found.")],
+                         [0, 1, None, None])
+
+    def restore(self, clients, after=(320, 499), quits=None):
+        """広げようとした回数。3回続けて頼む。"""
+        desk = server.Desk()
+        desk.extents["a"], desk.quits = (100, 29), quits or {}
+        def grow(*_):
+            desk.extents["a"] = after
+        with mock.patch.object(server, "zellij", return_value=clients), mock.patch.object(server, "zellij_path", return_value="zellij"), \
+                mock.patch.object(desk, "panes"), mock.patch.object(server, "WIDEN_EVERY", 0), mock.patch.object(launch, "session_size", return_value=(320, 500)), \
+                mock.patch.object(launch, "widen_session", side_effect=grow) as widen:
+            for _ in range(3):
+                thread = desk.restore_size("a")
+                if thread:
+                    thread.join(5)
+        return widen.call_count
+
+    def test_restore(self):
+        head = "CLIENT_ID  ZELLIJ_PANE_ID RUNNING_COMMAND\n"
+        self.assertEqual(self.restore(head), 1)
+        self.assertEqual(self.restore(head, after=(100, 29)), 1)  # 広げても変わらないなら、繰り返さない
+        self.assertEqual(self.restore(head + "1  terminal_0  claude\n"), 0)  # 端末がつながっている
+        self.assertEqual(self.restore(""), 0)  # 読めなかったのを0件と読まない
+        self.assertEqual(self.restore(head, quits={"a": {"end": 0}}), 0)  # 終える途中
 
 
 class SentTest(unittest.TestCase):

@@ -23,6 +23,8 @@ zellij で動く Claude Code（ほかの AI の CLI は対象にしない）を�
 - 画面はポーリングで要素を作り直さずに中身だけ書き換える（返事の欄に書きかけの文を消さないため）。選び直すときは書きかけの文を選んでいたものごとに預ける
 - サーバーは launchd で起動しない（`~/Documents` が読めず、作業ログが出ない）。画面からの問い合わせが10分ないと自分で止まる（`--idle`）。起動は `desk`（`~/.bin/desk` → `desk.sh`）
 - 新しいセッションは zellij-send と同じ手順で作る（`desk/launch.py` の先頭のコメント）。`attach --create-background` に変えない
+- セッションを広げ直すのは、つないでいる端末が0件と確かめられたときだけ（`Desk.restore_size`。読めなかったのを0件と読まない）。切り離しにキー（Ctrl+o d）を打たず、クライアントを止める（`launch.widen_session`）
+- 画面の文を整えるのは `desk/layout.py` だけで、見せる直前（`/api/screen`）に1度する。画面の見分け（`screen_state`）・選択肢・数字の確かめは、整える前の画面で行う
 - 起動直後の画面の見分け（信頼確認か、入力待ちか）は Claude Code の版で文言が変わる。変わったら `launch.TRUST` と `screen_state` とテストを直す
 - まとめ役の決まりは `manager/CLAUDE.md`。まとめ役が書き換えてよいのは `manager/` の中だけ。`desk send` は質問・許可を待っているペインには送らない（`Desk.send` の guard）
 - 状況の要約（`desk/status.py`）だけは裏で AI を動かす（本人が選んだ。1日3回と「整理」）。`claude -p` に道具を渡さない・設定と hook を読ませない（`--tools "" --setting-sources ""`）・ZELLIJ の環境変数を外す（hook がそのペインの記録と取り違える）。要約の材料にない場所は捨てる。回数を増やすときは本人に聞く

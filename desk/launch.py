@@ -6,10 +6,18 @@ zellij-send（zellij-send-core.el の `zellij-send--create-session' の前のコ
 - クライアントの出力は読み捨て続ける（読まないと zellij サーバが止まる）。detach が効かなくても必ず殺す
 - COLUMNS / LINES を渡さない（ペインの環境に残る）。大きさは pty で与える
 - 作成で生まれる既定のシェルペイン（terminal_0）を閉じ、エージェントのペインだけを残す
+
+端末でつなぐと、セッションはその端末の大きさに縮み、切り離しても縮んだまま残る（2026-10-23 実測、zellij 0.45.1。
+2026-12-29、zellij 0.46.2 でも同じ）。ペインの画面には描いてある行しかないので、さかのぼれる量も減る。
+端末がつながっている間は、zellij がいちばん小さい端末に合わせるので広げられない。切れたあとで、目的の大きさの端末として
+一瞬つなぎ、広げ直す（`widen_session'）。広がるまで約 0.1 秒。切り離しは、キー（Ctrl+o d）を打たずにクライアントを
+止めるだけでよく、大きさは残る（2026-12-29 実測、zellij 0.46.2。キー割り当てを変えていると、d がペインに入ってしまう）
 """
 import fcntl, os, pty, re, struct, subprocess, termios, threading, time
 
-SIZE = (320, 80)      # 桁, 行（zellij-send-session-size と同じ）
+SIZE = (320, 500)     # 桁, 行。縦に長いほど、画面に残る（読める）行が増える
+SIZE_FILE = os.path.expanduser("~/.config/agent-desk/size")  # 変えるときは「320x500」のように書く
+CHROME_ROWS = 2       # タブの行と状態の行。端末ペインに使われない（2026-10-23 実測、zellij 0.45.1）
 DETACH_DELAY = 2.0    # つないでから detach するまで（zellij-send-resize-detach-delay と同じ）
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 # 信頼確認の文言は版によって違う（2026-10 は「Yes, I trust this folder」、2026-12-23 の版は「Trust this repository?」）
@@ -23,11 +31,41 @@ def client_env():
     return env
 
 
-def create_session(zellij, name, size=SIZE, delay=DETACH_DELAY, timeout=10):
-    """pty を持つクライアントでセッションを作り、detach する。クライアントが 0 で終われば True。"""
+def session_size():
+    """セッションの大きさ（桁, 行）。SIZE_FILE になければ SIZE。"""
+    try:
+        with open(SIZE_FILE, encoding="utf-8") as f:
+            found = re.fullmatch(r"\s*(\d{2,3})\s*[x×]\s*(\d{2,4})\s*", f.read())
+    except (OSError, ValueError):
+        found = None
+    return (int(found.group(1)), int(found.group(2))) if found else SIZE
+
+
+def extent(panes):
+    """端末ペインが占める範囲（桁, 行）。panes は `list-panes --all --json` の中身。浮いているものと、見えないまま
+    大きな場所を占めるプラグインは数えない。"""
+    found = [(p["pane_x"] + p["pane_columns"], p["pane_y"] + p["pane_rows"]) for p in panes
+             if not p.get("is_plugin") and not p.get("is_floating") and None not in
+             (p.get("pane_x"), p.get("pane_y"), p.get("pane_columns"), p.get("pane_rows"))]
+    return (max(x for x, _ in found), max(y for _, y in found)) if found else None
+
+
+def shrunk(now, size):
+    """範囲 now（extent の値）のセッションが、size より小さいか。"""
+    return bool(now) and (now[0] < size[0] or now[1] + CHROME_ROWS < size[1])
+
+
+def clients(text):
+    """`action list-clients` の出力から、つないでいる端末の数。読めなければ None（失敗を0件と読まない）。"""
+    lines = text.splitlines()
+    return sum(1 for l in lines[1:] if l.strip()) if lines and lines[0].startswith("CLIENT_ID") else None
+
+
+def open_client(command, size):
+    """大きさ size の端末として zellij を起動する。(プロセス, 端末のこちら側) を返す。出力は読み捨て続ける。"""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", size[1], size[0], 0, 0))
-    process = subprocess.Popen([zellij, "attach", "--create", name], stdin=slave, stdout=slave, stderr=slave,
+    process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave,
                                env=client_env(), start_new_session=True, close_fds=True, cwd=os.path.expanduser("~"))
     os.close(slave)
 
@@ -39,6 +77,25 @@ def create_session(zellij, name, size=SIZE, delay=DETACH_DELAY, timeout=10):
             except OSError:
                 break
     threading.Thread(target=drain, daemon=True).start()
+    return process, master
+
+
+def widen_session(zellij, name, size, done, timeout=3):
+    """size の端末として一瞬つなぎ、セッションを広げる。done() が真になるか timeout 秒たったら、クライアントを止める。"""
+    process, master = open_client([zellij, "attach", name], size)
+    try:
+        end = time.time() + timeout
+        while time.time() < end and process.poll() is None and not done():
+            time.sleep(0.1)
+    finally:
+        process.kill()
+        process.wait()
+        os.close(master)
+
+
+def create_session(zellij, name, size=None, delay=DETACH_DELAY, timeout=10):
+    """pty を持つクライアントでセッションを作り、detach する。クライアントが 0 で終われば True。"""
+    process, master = open_client([zellij, "attach", "--create", name], size or session_size())
     time.sleep(delay)
     try:
         os.write(master, b"\x0fd")  # Ctrl+o d

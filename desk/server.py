@@ -10,7 +10,7 @@ import argparse, json, os, re, secrets, shutil, subprocess, sys, threading, time
 import http.server, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import claude_info, commands, diff, launch, status, store
+import claude_info, commands, diff, launch, layout, status, store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
@@ -23,6 +23,7 @@ MANAGER_PREFS = os.path.expanduser("~/.local/state/agent-desk/manager.json")  # 
 HOME = os.path.expanduser("~")
 SEARCH = [os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
 ENTER_DELAY = 0.3  # 貼り付けのあと Enter まで待つ（zellij-send の実測。早いと Claude Code が Enter を捨てる）
+WIDEN_EVERY = 10  # 縮んだセッションを調べる間（秒）
 IDLE_STOP = 600  # 画面からの問い合わせがこれだけ（秒）途絶えたら、サーバーは自分で止まる
 QUIT_LOG_WAIT = 180  # 終える前に書かせた作業ログを待つ上限（zellij-send-quit-log-timeout と同じ）
 EXIT_WAIT = 10  # /exit のあとエージェントが落ちるのを待つ上限（zellij-send-quit-timeout と同じ）
@@ -112,6 +113,9 @@ class Desk:
         self.models = {}  # 会話記録 → (更新時刻, 最後の返事を書いたモデル)
         self.quits = {}  # セッション → 終える途中の様子 {step, error, end}
         self.quit_lock = threading.Lock()
+        self.extents = {}  # セッション → 端末ペインの範囲（桁, 行）
+        self.widened = {}  # セッション → 広げようとしたあとの範囲（同じままなら、広げても変わらないので繰り返さない）
+        self.widening = {}  # セッション → 最後に広げるか調べた時刻
         self.journal = status.Journal()
         self.info = claude_info.Info()
         self.summary = {"running": False, "error": "", "mode": ""}
@@ -128,7 +132,9 @@ class Desk:
 
     def panes(self, session):
         found = []
-        for p in json.loads(zellij("--session", session, "action", "list-panes", "--all", "--json")):
+        all_panes = json.loads(zellij("--session", session, "action", "list-panes", "--all", "--json"))
+        self.extents[session] = launch.extent(all_panes)
+        for p in all_panes:
             if p.get("is_plugin") or p.get("exited"):
                 continue
             command = p.get("pane_command") or p.get("terminal_command") or ""
@@ -139,6 +145,32 @@ class Desk:
             found.append({"pane": "terminal_%d" % p["id"], "command": command,
                           "cwd": p.get("pane_cwd") or "", "program": program})
         return found
+
+    def restore_size(self, session):
+        """端末でつないで縮んだままのセッションを、端末がつながっていなければ裏で広げ直す。"""
+        size, now = launch.session_size(), self.extents.get(session)
+        quit = self.quits.get(session)
+        if (not launch.shrunk(now, size) or now == self.widened.get(session) or (quit and not quit["end"])
+                or time.time() - self.widening.get(session, 0) < WIDEN_EVERY):
+            return None
+        self.widening[session] = time.time()
+
+        def run():
+            try:
+                if launch.clients(zellij("--session", session, "action", "list-clients")) != 0:
+                    return
+                def wide():
+                    self.panes(session)
+                    return not launch.shrunk(self.extents[session], size)
+                launch.widen_session(zellij_path(), session, size, wide)
+                wide()
+                self.widened[session] = self.extents[session]
+            except (Problem, OSError, ValueError, subprocess.TimeoutExpired):
+                pass  # 広げられなくても困らない。次の問い合わせでまた調べる
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
 
     def check(self, session, pane):
         """打ち込む先が、今あるエージェントのペインか確かめる。"""
@@ -645,13 +677,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.reply(200, f.read(), kind + "; charset=utf-8")
             if url.path == "/api/sessions":
                 cards = self.desk.cards()
+                for session in {c["session"] for c in cards}:
+                    self.desk.restore_size(session)
                 for c in cards:
                     c["place"] = short(c["cwd"])
                     c["root"] = short(status.root_of(c["work"]) or status.root_of(c["cwd"]) or c["cwd"])  # 状況の作業フォルダと突き合わせる
                 return self.reply(200, {"cards": cards, "quits": self.desk.quit_report(), "now": time.time()})
             if url.path == "/api/screen":
                 screen = self.desk.screen(q["s"], q["p"], min(int(q.get("n") or 60), 400))
-                return self.reply(200, {"screen": screen, "options": store.screen_options(screen), "state": launch.screen_state(screen)})
+                state = launch.screen_state(screen)
+                return self.reply(200, {"screen": layout.readable(screen, state == "ready"), "options": store.screen_options(screen), "state": state})
             if url.path == "/api/reply":  # 返事の窓で使うもの：前に送った文（新しい順）と、決まった頼みごと
                 return self.reply(200, {"sent": self.desk.sent.read().get(q["s"], []),
                                         "phrases": [{"name": "決定事項の記録を頼む", "text": RECORD_REQUEST}]})
