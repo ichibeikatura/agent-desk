@@ -80,6 +80,8 @@ elpaca で入れる（Emacs のファイルは `emacs/` の下にあるので `:
   :commands (agent-desk))
 ```
 
+`agent-desk-next-agent` は、どこからでも次のエージェントへ移る（agent-desk の外で呼ぶと、最後に見ていたものを出す）。`:bind ("C-M-\\" . agent-desk-next-agent)` のように、好きなキーに割り当てる。
+
 手元に clone したものを使うなら、`:ensure nil` と `:load-path "〈clone した場所〉/emacs"` にする。
 
 サーバーは `~/.bin/desk`（`./desk.sh install` で置いたもの）で起動する。なければ elpaca が取ってきた中の `desk.sh` を使う。別の場所なら `agent-desk-command` で決める。
