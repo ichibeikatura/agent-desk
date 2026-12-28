@@ -32,7 +32,7 @@ zellij で同時に動かしている Claude Code を、ブラウザの1画面�
 - **モデルと考える深さ**（セッションの見出しの下）：いま動いているモデルが出る。選ぶと、そのセッションに `/model`・`/effort` を打ち込んで、すぐ効かせる（作業中・返事待ちの間は選べない）。全体の設定に保存される分は元に戻すので、ほかのセッションには響かない
 - **新しい作業**（左下のボタン）：フォルダを選ぶと、zellij のセッションを作って Claude Code を起動する。モデルと考える深さも選べる（`--model`・`--effort` で起動する）。最初に頼むことも一緒に送れる。作り方は zellij-send と同じなので、Emacs のダッシュボードにもそのまま出る
 
-原稿を書きながら1つの作業を進めるなら [zellij-send](https://github.com/ichibeikatura/zellij-send.el)（Emacs から zellij の AI と話す道具）、作業が並列になって一挙にさばきたいときはこちら、という使い分けを想定している。どちらも同じ zellij のセッションを触るので、行き来しても作業は途切れない。
+ふだんの入口は [zellij-send](https://github.com/ichibeikatura/zellij-send.el)（Emacs から zellij の AI と話す道具）。バッファを触っていて急に AI を使いたくなったら zellij-send、AI に集中して一挙にさばきたいときはこちら、という使い分けを想定している。どちらも同じ zellij のセッションを触るので、行き来しても作業は途切れない。
 
 ## 要るもの
 
@@ -81,6 +81,19 @@ elpaca で入れる（Emacs のファイルは `emacs/` の下にあるので `:
 ```
 
 `agent-desk-next-agent` は、どこからでも次のエージェントへ移る（agent-desk の外で呼ぶと、最後に見ていたものを出す）。`:bind ("C-M-\\" . agent-desk-next-agent)` のように、好きなキーに割り当てる。
+
+zellij-send も使うなら、どこでも効くキーは `zellij-send-next-agent` に譲り、agent-desk の中だけ同じキーをこちらにするとよい。
+
+```elisp
+  :bind (:map agent-desk-common-map
+         ("C-M-\\" . agent-desk-next-agent)
+         :map agent-desk-reply-mode-map
+         ("C-M-\\" . agent-desk-next-agent)
+         :map agent-desk-diff-mode-map
+         ("C-M-\\" . agent-desk-next-agent)
+         :map agent-desk-text-mode-map
+         ("C-M-\\" . agent-desk-next-agent))
+```
 
 手元に clone したものを使うなら、`:ensure nil` と `:load-path "〈clone した場所〉/emacs"` にする。
 
