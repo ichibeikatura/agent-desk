@@ -163,5 +163,28 @@
     (should-not (agent-desk--quitting "b"))
     (should-not (agent-desk--quitting "c"))))
 
+(ert-deftest agent-desk-find-command ()
+  "desk.sh を、隣・~/.bin/desk・リンクの先の順に探す。"
+  (let* ((root (file-truename (make-temp-file "agent-desk" t)))
+         (process-environment (cons (concat "HOME=" root) process-environment))
+         (put (lambda (path)
+                (let ((file (expand-file-name path root)))
+                  (make-directory (file-name-directory file) t)
+                  (write-region "" nil file nil 'quiet)
+                  (set-file-modes file #o755)
+                  file)))
+         (script (funcall put "src/desk.sh"))
+         (source (funcall put "src/emacs/agent-desk.el"))
+         (elc (funcall put "builds/agent-desk/agent-desk.elc")))
+    (unwind-protect
+        (progn
+          (make-symbolic-link source (expand-file-name "builds/agent-desk/agent-desk.el" root))
+          (should (equal (agent-desk--find-command source) script))
+          (should (equal (agent-desk--find-command elc) script))
+          (let ((installed (funcall put ".bin/desk")))
+            (should (equal (agent-desk--find-command elc) installed))
+            (should (equal (agent-desk--find-command source) script))))
+      (delete-directory root t))))
+
 (provide 'agent-desk-test)
 ;;; agent-desk-test.el ends here

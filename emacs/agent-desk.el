@@ -1,6 +1,10 @@
 ;;; agent-desk.el --- agent-desk を Emacs で見て返事をする  -*- lexical-binding: t; -*-
 
+;; Copyright (C) 2026 桂市兵衛
+;; Author: 桂市兵衛
+;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1"))
+;; URL: https://github.com/ichibeikatura/agent-desk
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -43,10 +47,20 @@
   "サーバーのポート。"
   :type 'integer)
 
+(defun agent-desk--find-command (file)
+  "FILE（読み込んだ agent-desk.el か .elc）から、サーバーを起動するコマンドを探す。
+隣の desk.sh、~/.bin/desk、リンクの先（elpaca などが置いたリポジトリ）の desk.sh の順。"
+  (let ((beside (lambda (f) (expand-file-name "../desk.sh" (file-name-directory f))))
+        (installed (expand-file-name "~/.bin/desk")))
+    (or (seq-find #'file-executable-p
+                  (list (funcall beside file)
+                        installed
+                        ;; .elc はリンクでないので、.el のほうをたどる
+                        (funcall beside (file-truename (concat (file-name-sans-extension file) ".el")))))
+        installed)))
+
 (defcustom agent-desk-command
-  (let ((script (expand-file-name "../desk.sh" (file-name-directory (or load-file-name buffer-file-name
-                                                                        default-directory)))))
-    (if (file-executable-p script) script (expand-file-name "~/.bin/desk")))
+  (agent-desk--find-command (or load-file-name buffer-file-name (expand-file-name "agent-desk.el")))
   "サーバーを起動するコマンド（desk.sh か ~/.bin/desk）。"
   :type 'file)
 

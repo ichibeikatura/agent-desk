@@ -22,11 +22,27 @@ zellij で同時に動かしている AI（Claude Code など）を、ブラウ�
 - **モデルと考える深さ**（Claude Code のセッションの見出しの下）：いま動いているモデルが出る。選ぶと、そのセッションに `/model`・`/effort` を打ち込んで、すぐ効かせる（作業中・返事待ちの間は選べない）。全体の設定に保存される分は元に戻すので、ほかのセッションには響かない
 - **新しい作業**（左下のボタン）：フォルダとエージェントを選ぶと、zellij のセッションを作って起動する。Claude Code なら、モデルと考える深さも選べる（`--model`・`--effort` で起動する）。最初に頼むことも一緒に送れる。作り方は zellij-send と同じなので、Emacs のダッシュボードにもそのまま出る
 
-原稿を書きながら1つの作業を進めるなら zellij-send、作業が並列になって一挙にさばきたいときはこちら、という使い分けを想定している。どちらも同じ zellij のセッションを触るので、行き来しても作業は途切れない。
+原稿を書きながら1つの作業を進めるなら [zellij-send](https://github.com/ichibeikatura/zellij-send.el)（Emacs から zellij の AI と話す道具）、作業が並列になって一挙にさばきたいときはこちら、という使い分けを想定している。どちらも同じ zellij のセッションを触るので、行き来しても作業は途切れない。
+
+## 要るもの
+
+- macOS（ブラウザを開くのに `open`、hook に `/usr/bin/python3` を使う。ほかの OS では試していない）
+- [zellij](https://zellij.dev/)（0.46 で確認）、`git`、Python 3（標準ライブラリだけ。追加で入れるものはない）
+- [Claude Code](https://claude.com/claude-code)。Codex と Antigravity（`agy`）も一覧・画面・返事はできるが、履歴・状況・モデルの選択は Claude Code だけ
+- Emacs の画面を使うなら Emacs 29.1 以上
+
+自分用に作っているもの。画面は日本語だけ。Claude Code の画面の文言や記録の形に頼っているので、版が変わると直しが要ることがある。
+
+次のことを知ったうえで使ってください。
+
+- 「状況」の要約は、Claude Code のセッションが動いた日に最大3回と「整理」を押したときに、`claude -p --model haiku` を裏で動かす（あなたの使用量に入る）。最近のやりとりの抜き書きを渡す
+- `desk hooks` と、画面でのモデル・スキルなどの変更は `~/.claude/settings.json` を書き換える（写しを残す）
 
 ## 使い方
 
 ```sh
+git clone https://github.com/ichibeikatura/agent-desk.git
+cd agent-desk
 ./desk.sh install   # 最初に1回。~/.bin/desk を置く
 desk hooks          # 最初に1回。Claude Code の hook に記録を足す（~/.claude/settings.json。元の内容は .bak-agent-desk-日時 に残る）
 desk                # サーバーが止まっていれば起動して、http://localhost:8787/ を開く
@@ -43,12 +59,20 @@ desk today          # 会話の相手（まとめ役）と同じ道具（list・
 
 `emacs/agent-desk.el` は、同じサーバーにつなぐもう1つの画面（Emacs 29.1 以上。標準の機能だけで動く）。`M-x agent-desk` で専用のフレームが開く。サーバーが止まっていれば起動する。ブラウザと同時に開いてもよい。
 
+elpaca で入れる（Emacs のファイルは `emacs/` の下にあるので `:files` が要る）。
+
 ```elisp
 (use-package agent-desk
-  :ensure nil
-  :load-path "~/Documents/github/agent-desk/emacs"
+  :ensure (agent-desk
+           :url "https://github.com/ichibeikatura/agent-desk"
+           :files ("emacs/agent-desk.el"))
+  :defer t
   :commands (agent-desk))
 ```
+
+手元に clone したものを使うなら、`:ensure nil` と `:load-path "〈clone した場所〉/emacs"` にする。
+
+サーバーは `~/.bin/desk`（`./desk.sh install` で置いたもの）で起動する。なければ elpaca が取ってきた中の `desk.sh` を使う。別の場所なら `agent-desk-command` で決める。
 
 | キー | すること |
 |---|---|
