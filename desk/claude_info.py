@@ -37,9 +37,19 @@ def front(path):
     head = m.group(1) if m else ""
     name = re.search(r"^name:\s*(.+)$", head, re.M)
     desc = re.search(r"^description:\s*(?:[>|]-?\s*\n)?((?:.+\n?)+?)(?=^\w[\w-]*:|\Z)", head, re.M)
-    words = re.sub(r"\s+", " ", desc.group(1)).strip() if desc else ""
+    words = re.sub(r"\s+", " ", desc.group(1)).strip().strip("\"'") if desc else ""
     first = re.split(r"(?<=[。.])\s", words)[0] if words else ""
     return (name.group(1).strip() if name else ""), first[:120]
+
+
+def can_call(path):
+    """人が /名前 で呼べるスキルか（SKILL.md に user-invocable: false とあれば呼べない）。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            head = f.read(4000).split("\n---", 1)[0]
+    except OSError:
+        return False
+    return not re.search(r"^user-invocable:\s*false\s*$", head, re.M)
 
 
 def server_kind(spec):
@@ -200,7 +210,7 @@ class Info:
         for path in sorted(glob.glob(os.path.join(CLAUDE, "skills", "*", "SKILL.md"))):
             name, desc = front(path)
             name = name or os.path.basename(os.path.dirname(path))
-            skills.append({"name": name, "desc": desc, "from": "自分の", "state": overrides.get(name, "on"), **used(name)})
+            skills.append({"name": name, "desc": desc, "from": "自分の", "state": overrides.get(name, "on"), "call": can_call(path), **used(name)})
 
         plugins, mcp = [], []
         installed = (load(os.path.join(CLAUDE, "plugins", "installed_plugins.json")).get("plugins") or {})
@@ -210,13 +220,13 @@ class Info:
             on = bool(enabled.get(key))
             base = copy.get("installPath") or ""
             plugin = key.split("@")[0]
-            mine = [front(p) for p in sorted(glob.glob(os.path.join(base, "skills", "*", "SKILL.md")))]
+            mine = [(*front(p), can_call(p)) for p in sorted(glob.glob(os.path.join(base, "skills", "*", "SKILL.md")))]
             servers = (load(os.path.join(base, ".mcp.json")).get("mcpServers") or {})
             plugins.append({"name": key, "version": copy.get("version", ""), "on": on, "skills": len(mine), "mcp": len(servers)})
             if on:
-                for name, desc in mine:
+                for name, desc, call in mine:
                     full = "%s:%s" % (plugin, name)
-                    skills.append({"name": full, "desc": desc, "from": "プラグイン", "state": overrides.get(full, "on"), **used(full)})
+                    skills.append({"name": full, "desc": desc, "from": "プラグイン", "state": overrides.get(full, "on"), "call": call, **used(full)})
                 for name, spec in servers.items():
                     mcp.append({"name": name, "kind": server_kind(spec), "scope": "プラグイン " + plugin, "can": False, "on": True})
         for name, spec in (state.get("mcpServers") or {}).items():
@@ -243,7 +253,7 @@ class Info:
             "model": settings.get("model", ""), "effort": settings.get("effortLevel", ""), "efforts": efforts,
             "mode": (settings.get("permissions") or {}).get("defaultMode", "") or ("auto" if settings.get("autoMode") else ""),
             "skills": sorted(skills, key=lambda s: (-s["last"], s["name"])),
-            "mcp": mcp, "plugins": plugins, "hooks": hooks,
+            "mcp": mcp, "plugins": plugins, "hooks": hooks, "off": [n for n, v in overrides.items() if v == "off"],
             "choices": {"models": models, "efforts": list(EFFORTS), "skills": SKILL_STATES},
         }
         self.at = time.time()

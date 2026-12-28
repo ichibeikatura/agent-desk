@@ -10,7 +10,7 @@ import argparse, json, os, re, secrets, shutil, subprocess, sys, threading, time
 import http.server, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import claude_info, diff, launch, status, store
+import claude_info, commands, diff, launch, status, store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
@@ -31,6 +31,8 @@ LOG_REQUEST = "ここまでの作業ログ（やったこと・途中の判断�
 # 数字はキー1つで `write` し、Enter を足さない（zellij-send の実測、2026-12-15、Claude Code v2.1.347 / zellij 0.46.1）：
 #   Bash の許可・AskUserQuestion の単一選択はその番号で確定、複数選択はチェックの切り替え。
 #   `paste` + Enter の数字は、選択ではなく会話への入力か自由入力の答えになる。
+LONG_COMMAND = re.compile(r"^(/[A-Za-z0-9][\w:.-]*)\s+(\S.*)$", re.S)
+OWN_CHOICE = re.compile(r"^/(model|effort)(\s|$)")  # 打つと全体の既定まで変わるので、画面の選択から変えてもらう
 KEYS = {"enter": [13], "esc": [27], "tab": [9], "backtab": [27, 91, 90], "space": [32], "backspace": [127],
         "up": [27, 91, 65], "down": [27, 91, 66], "right": [27, 91, 67], "left": [27, 91, 68],
         **{str(n): [48 + n] for n in range(10)}}
@@ -150,14 +152,28 @@ class Desk:
             lines.pop()
         return "\n".join(lines[-keep:])
 
-    def send(self, session, pane, text, guard=False):
-        """本文を打ち込む。guard なら、質問や許可を待っているペインには送らない（まとめ役から送るとき）。"""
+    def send(self, session, pane, text, guard=False, chosen=False):
+        """本文を打ち込む。guard なら、質問や許可を待っているペインには送らない（まとめ役から送るとき）。
+        chosen は、画面で選んだモデルか考える深さ（打ったあと全体の設定を戻す type_commands だけが渡す）。"""
         if not text.strip():
             raise Problem("文が空です")
+        own = OWN_CHOICE.match(text.strip())
+        if own and not chosen:
+            raise Problem("/%s は全体の既定まで変わるので、打ち込んでいません。画面の「%s」から選んでください"
+                          % (own.group(1), {"model": "モデル", "effort": "考える深さ"}[own.group(1)]))
         self.check(session, pane)
         if guard and self.find(session, pane)["state"] in ("asking", "permission"):
             raise Problem("%s は質問か許可の返事を待っています。画面のボタンで本人が答えてください" % session)
+        # 長い文や行の多い文は、貼り付けると `[Pasted text #1]` に畳まれる（2026-12-29 実測、Claude Code v2.1.358：
+        # 英字 825 字までと 4 行までは畳まれず、826 字か 5 行から畳まれる。日本語は 300 字で畳まれず 825 字で畳まれた）。
+        # `/名前 引数` を丸ごと貼って畳まれると、命令にならず、ただの文として AI に渡る。`/名前 ` をキーとして打ち、
+        # 引数だけを貼れば、畳まれても命令として動く（スキルも同じ）
+        command = LONG_COMMAND.match(text)
         with self.lock:
+            if command and (len(text) > 300 or text.count("\n") > 2):
+                zellij("--session", session, "action", "write-chars", "--pane-id", pane, "--", command.group(1) + " ")
+                time.sleep(ENTER_DELAY)
+                text = command.group(2)
             zellij("--session", session, "action", "paste", "--pane-id", pane, "--", text)
             time.sleep(ENTER_DELAY)
             zellij("--session", session, "action", "write", "--pane-id", pane, "--", "13")
@@ -183,6 +199,43 @@ class Desk:
         self.check(session, pane)
         with self.lock:
             zellij("--session", session, "action", "write", "--pane-id", pane, "--", *map(str, data))
+
+    def must_be_ready(self, session, pane):
+        """命令を打ち込んでよい画面か確かめる。hook の記録だけでは、/mcp などの画面が開いていることが分からない
+        （開いているところに打つと、選択の確定になる）。書きかけの文があると、その続きになってしまう。"""
+        typed = launch.typed_text(zellij("--session", session, "action", "dump-screen", "--ansi", "--pane-id", pane))
+        if typed is None:
+            raise Problem("入力待ちの画面ではないので、打ち込んでいません。「画面」を見てください")
+        if typed:
+            raise Problem("ペインの入力欄に書きかけの文（%s）があるので、打ち込んでいません" % (typed[:20] + ("…" if len(typed) > 20 else "")))
+
+    def commands(self, session, pane):
+        return commands.catalog(self.info.read(), self.find(session, pane)["cwd"])
+
+    def command(self, session, pane, name, confirmed=False):
+        """本人が一覧から選んだ（か名前を打った）スラッシュコマンドを行う。画面が次にすること（do）を返す：
+        model・effort・usage・quit（desk の機能を開く）／write（text を返事の欄に入れる）／confirm（ask を聞く）／
+        sent（打ち込んだ）／live（打ち込んだので、直接操作に入る）。"""
+        name, _, args = str(name).strip().lstrip("/").partition(" ")
+        if not commands.NAME.match(name):
+            raise Problem("コマンドの名前ではありません：%s" % name)
+        card = self.find(session, pane)
+        item = next((c for c in commands.catalog(self.info.read(), card["cwd"]) if c["name"] == name), None)
+        kind = item["kind"] if item else "screen"
+        if kind == "desk":
+            commands.note_used(name)
+            return {"do": item["opens"]}
+        if kind == "text" or args.strip():
+            commands.note_used(name)
+            return {"do": "write", "text": "/%s %s" % (name, args.strip())}
+        if card["state"] in BUSY:
+            raise Problem("作業中か返事を待っているので、いまは打ち込めません。手が空いてから選んでください")
+        if name in commands.CONFIRM and not confirmed:
+            return {"do": "confirm", "ask": commands.CONFIRM[name]}
+        self.must_be_ready(session, pane)
+        self.send(session, pane, "/" + name)
+        commands.note_used(name)
+        return {"do": "live" if kind == "screen" else "sent", "text": "/" + name}
 
     # ---- 終える ----
 
@@ -426,9 +479,9 @@ class Desk:
         with open(MANAGER_PREFS, "w", encoding="utf-8") as f:
             json.dump({"model": model, "effort": effort}, f, ensure_ascii=False)
         prefs = self.manager_prefs()
-        commands = prefs_commands(before, prefs, general.get("model", ""))
+        wanted = prefs_commands(before, prefs, general.get("model", ""))
         prefs["applied"], prefs["note"] = False, ""
-        if not commands or MANAGER not in self.sessions():
+        if not wanted or MANAGER not in self.sessions():
             return prefs
         card = next((c for c in self.cards(include_manager=True) if c["session"] == MANAGER), None)
         if not card:
@@ -436,7 +489,12 @@ class Desk:
         if card["state"] in BUSY:
             prefs["note"] = "会話の相手が答えている途中か返事を待っているので、いまは変えていません。次に起動したときから効きます"
             return prefs
-        done, notes = self.type_commands(MANAGER, card["pane"], commands)
+        try:
+            self.must_be_ready(MANAGER, card["pane"])
+        except Problem as e:
+            prefs["note"] = "%s。次に起動したときから効きます" % e
+            return prefs
+        done, notes = self.type_commands(MANAGER, card["pane"], wanted)
         prefs["applied"] = bool(done)
         prefs["note"] = "".join(["いまの会話にも %s を打ち込みました。" % "・".join(done) if done else ""] + notes)
         return prefs
@@ -450,6 +508,7 @@ class Desk:
         general = self.check_prefs(value if part == "model" else "", value if part == "effort" else "")
         if card["state"] in BUSY:
             raise Problem("作業中か返事を待っているので、いまは変えられません。手が空いてから選んでください")
+        self.must_be_ready(session, pane)
         command = ("/model " + (value or general.get("model") or "default")) if part == "model" else ("/effort " + (value or "auto"))
         done, notes = self.type_commands(session, pane, [command])
         return {"applied": bool(done), "note": "".join(["%s を打ち込みました。" % command if done else ""] + notes)}
@@ -461,7 +520,7 @@ class Desk:
         done, notes = [], []
         try:
             for command in commands:
-                self.send(session, pane, command, guard=True)
+                self.send(session, pane, command, guard=True, chosen=True)
                 time.sleep(COMMAND_GAP)  # 済むのを待つ
                 screen = self.screen(session, pane)
                 if launch.screen_state(screen) == "ready":
@@ -586,6 +645,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if url.path == "/api/screen":
                 screen = self.desk.screen(q["s"], q["p"], min(int(q.get("n") or 60), 400))
                 return self.reply(200, {"screen": screen, "options": store.screen_options(screen), "state": launch.screen_state(screen)})
+            if url.path == "/api/commands":
+                return self.reply(200, {"commands": self.desk.commands(q["s"], q["p"])})
             if url.path == "/api/history":
                 card = self.desk.find(q["s"], q["p"])
                 found = store.history(card["transcript"]) if card["transcript"] else {"title": "", "turns": []}
@@ -619,6 +680,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             given = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20)))
             if self.path == "/api/send":
                 self.desk.send(given["s"], given["p"], given["text"])
+            elif self.path == "/api/command":
+                return self.reply(200, self.desk.command(given["s"], given["p"], given["name"], bool(given.get("confirmed"))))
             elif self.path == "/api/key":
                 if "char" in given:
                     self.desk.char(given["s"], given["p"], given["char"])

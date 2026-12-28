@@ -107,6 +107,7 @@
       <div class="row">
         <button class="send" type="button">送る</button>
         <button class="esc" type="button" title="今していることを止める（Esc）">中断</button>
+        <button class="slash" type="button" title="スラッシュコマンドを選ぶ（キーは /）">/ コマンド</button>
       </div>
     </div>
     <div class="error"></div>
@@ -127,6 +128,14 @@
     <textarea rows="6"></textarea>
     <div class="row"><span class="grow"></span><button type="button" class="clear">メモを消す</button><button type="button" class="send">このセッションに送る</button></div>
   </div>
+  <div class="error"></div>
+</dialog>
+
+<dialog id="commands">
+  <div class="dhead"><b class="dtitle"></b><span class="grow"></span><button type="button" class="close">閉じる</button></div>
+  <input type="text" class="find" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="名前で絞る（↑ ↓ で選び、Enter で決める。一覧にない名前も打てる）">
+  <div class="list"></div>
+  <div class="sure" hidden><span class="text"></span> <button type="button" class="send">送る</button> <button type="button" class="no">やめる</button></div>
   <div class="error"></div>
 </dialog>
 

@@ -1824,7 +1824,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
   '(("選ぶ" ("n p" "下・上のものを選ぶ") ("N" "次の返事待ちへ") ("a" "会話（いま動いているもの）") ("v" "全体像") ("u" "Claude の使用量と設定")
      ("TAB" "左：節を畳む・開く／右：次の札へ") ("RET" "左：右の窓へ／右：札を押す・返事を開く"))
     ("見る" ("s" "今の画面") ("h" "履歴（会話では、話した中身）") ("d" "変更") ("w" "折り返しの入り切り") ("g" "取り直す・サーバーを起動する"))
-    ("答える" ("r" "返事を書く・会話で話す（C-c C-c か Shift+Enter で送る）") ("1-9" "質問・許可の選択肢に答える") ("k" "直接操作：打った字とキーを全部そのまま届ける（C-g で戻る。C-o で日本語）") ("i" "中断（Esc）"))
+    ("答える" ("r" "返事を書く・会話で話す（C-c C-c か Shift+Enter で送る）") ("1-9" "質問・許可の選択肢に答える") ("k" "直接操作：打った字とキーを全部そのまま届ける（C-g で戻る。C-o で日本語）") ("/" "スラッシュコマンドを選ぶ") ("i" "中断（Esc）"))
     ("動かす" ("c" "新しい作業を始める") ("Q" "終える（作業ログを書かせるか選ぶ）") ("m e" "モデル・考える深さを変える") ("T" "状況を整理させる（AI、1〜2分）"))
     ("画面" ("t" "次のテーマ（C-u t で名前から選ぶ）") ("b" "通知の入り切り") ("z" "zellij-send の黒板") ("o" "ブラウザで開く") ("q" "閉じる"))
     ("変更の中" ("m" "行かファイルにメモ") ("M" "メモを全部消す") ("C-c C-c" "メモを返事にまとめる") ("TAB" "ファイルを畳む・開く") ("RET" "ファイルを開く") ("s q" "戻る")))
@@ -2030,6 +2030,8 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
 (defvar agent-desk--key-sending nil "キーを送っている途中か。")
 (defvar agent-desk--keys-timer nil "直接操作の間の取り直し。")
 (defvar agent-desk--keys-opened nil "直接操作の間に、入力待ちでない画面（質問や一覧）を見たか。")
+(defconst agent-desk--keys-wait 4 "打った命令の画面が、これだけ待っても開かなければ、直接操作を終える（秒）。")
+(defvar agent-desk--keys-until nil "打った命令の画面が開くのを待つ終わりの時刻。待っていなければ nil。")
 (defvar agent-desk--keys-calm 0 "そのあと、入力待ちの画面を続けて見た回数。")
 
 (defun agent-desk--pump-keys ()
@@ -2093,7 +2095,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
 日本語は、\\`C-o' でミニバッファに書いて届ける（このバッファは書き換えられないので）。"
   :keymap agent-desk-keys-mode-map
   (when agent-desk--keys-timer (cancel-timer agent-desk--keys-timer))
-  (setq agent-desk--keys-opened nil agent-desk--keys-calm 0
+  (setq agent-desk--keys-opened nil agent-desk--keys-calm 0 agent-desk--keys-until nil
         agent-desk--keys-timer (and agent-desk-keys-mode (run-with-timer agent-desk--keys-poll agent-desk--keys-poll #'agent-desk--keys-tick)))
   (unless agent-desk-keys-mode (setq agent-desk--key-queue nil))
   (setq header-line-format (string-replace "%" "%%" (agent-desk--header (agent-desk--tab-now)))))
@@ -2118,7 +2120,9 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
   (when (agent-desk--keys-on-p)
     (cond ((not (equal state "ready")) (setq agent-desk--keys-opened t agent-desk--keys-calm 0))
           ((and agent-desk--keys-opened (>= (cl-incf agent-desk--keys-calm) 2))
-           (agent-desk--keys-stop "入力待ちに戻ったので、直接操作を終えました")))))
+           (agent-desk--keys-stop "入力待ちに戻ったので、直接操作を終えました"))
+          ((and (not agent-desk--keys-opened) agent-desk--keys-until (> (float-time) agent-desk--keys-until)) ; 画面を開かずに済む命令だった
+           (agent-desk--keys-stop)))))
 
 (defun agent-desk-keys-off ()
   "直接操作をやめる。"
@@ -2132,6 +2136,60 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
   (unless (and (eq (agent-desk--tab-now) 'screen) (get-buffer-window agent-desk--view-name 'visible)) (agent-desk-screen))
   (agent-desk-visit)
   (agent-desk-keys-mode 1))
+
+;;; スラッシュコマンド：名前で選ぶ。どう動かすか（do）はサーバーが決める
+
+(defun agent-desk--command-table (commands)
+  "COMMANDS（/api/commands の中身。よく使う順）を、並びを変えずに説明つきで補完する表にする。"
+  (let* ((names (mapcar (lambda (c) (alist-get 'name c)) commands))
+         (width (apply #'max 12 (mapcar #'string-width names)))
+         (note (lambda (name)
+                 (when-let* ((c (seq-find (lambda (c) (equal name (alist-get 'name c))) commands)))
+                   (concat (make-string (- (+ 2 width) (string-width name)) ?\s)
+                           (propertize (concat (truncate-string-to-width (or (alist-get 'word c) "") 80 nil nil t)
+                                               (if (string-empty-p (or (alist-get 'from c) "")) "" (format "  （%s）" (alist-get 'from c))))
+                                       'face 'completions-annotations))))))
+    (lambda (string predicate action)
+      (if (eq action 'metadata)
+          `(metadata (category . agent-desk-command) (display-sort-function . identity) (cycle-sort-function . identity) (annotation-function . ,note))
+        (complete-with-action action names string predicate)))))
+
+(defun agent-desk-command ()
+  "スラッシュコマンドを名前で選び、選んでいるセッションで行う。一覧にない名前も打てる。"
+  (interactive)
+  (let ((card (agent-desk--current-or-error)))
+    (agent-desk--api (concat "/api/commands?" (agent-desk--query card)) nil
+                     ;; 通信の受け取りの中では、ミニバッファを開かない（C-g が効かない）
+                     (lambda (data) (run-at-time 0 nil #'agent-desk--pick-command card (alist-get 'commands data))))))
+
+(defun agent-desk--pick-command (card commands)
+  "COMMANDS から選ばせ、CARD で行う。"
+  (let* ((completion-ignore-case t)
+         (name (string-trim (completing-read (format "[%s] /" (agent-desk--name card)) (agent-desk--command-table commands)))))
+    (unless (string-empty-p name) (agent-desk--run-command card name))))
+
+(defun agent-desk--run-command (card name &optional confirmed)
+  "CARD で NAME を行う。CONFIRMED は、確かめたあとか。"
+  (agent-desk--api "/api/command" (append `((name . ,name)) (and confirmed '((confirmed . t))) (agent-desk--target card))
+                   (lambda (data) (run-at-time 0 nil #'agent-desk--after-command card name data))
+                   (lambda (reason) (message "[%s] /%s：%s" (agent-desk--name card) (string-remove-prefix "/" name) reason))))
+
+(defun agent-desk--after-command (card name data)
+  "NAME を頼んだ返事 DATA（do）のとおりに、CARD の画面を動かす。"
+  (let ((here (equal (agent-desk--key card) (agent-desk--current-key))))
+    (pcase (alist-get 'do data)
+      ("confirm" (when (y-or-n-p (concat (alist-get 'ask data) " ")) (agent-desk--run-command card name t)))
+      ("write" (agent-desk--open-reply card)
+       (goto-char (point-min))
+       (insert (alist-get 'text data))
+       (goto-char (point-max)))
+      ("usage" (agent-desk-claude))
+      ((guard (not here)) (message "[%s] 選んでいるものが変わったので、続きは開いていません" (agent-desk--name card)))
+      ("model" (agent-desk-set-model))
+      ("effort" (agent-desk-set-effort))
+      ("quit" (agent-desk-end-session))
+      ("live" (agent-desk-keys) (setq agent-desk--keys-until (+ (float-time) agent-desk--keys-wait)))
+      (_ (message "[%s] %s を送りました" (agent-desk--name card) (alist-get 'text data)) (agent-desk-screen) (agent-desk--soon)))))
 
 ;;; 返事
 
@@ -2568,7 +2626,7 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
                    '(("n" . agent-desk-next) ("p" . agent-desk-previous) ("N" . agent-desk-next-waiting)
                      ("s" . agent-desk-screen) ("h" . agent-desk-history) ("d" . agent-desk-diff)
                      ("r" . agent-desk-reply) ("i" . agent-desk-interrupt) ("k" . agent-desk-keys) ("g" . agent-desk-refresh)
-                     ("a" . agent-desk-talk) ("v" . agent-desk-overview) ("u" . agent-desk-claude) ("c" . agent-desk-new)
+                     ("/" . agent-desk-command) ("a" . agent-desk-talk) ("v" . agent-desk-overview) ("u" . agent-desk-claude) ("c" . agent-desk-new)
                      ("m" . agent-desk-set-model) ("e" . agent-desk-set-effort) ("Q" . agent-desk-end-session) ("T" . agent-desk-tidy)
                      ("t" . agent-desk-switch-theme) ("b" . agent-desk-toggle-notify)
                      ("w" . agent-desk-toggle-wrap) ("z" . agent-desk-zellij-send) ("o" . agent-desk-browse)

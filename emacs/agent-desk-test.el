@@ -169,6 +169,36 @@
           (agent-desk--keys-stop)
           (kill-buffer agent-desk--view-name))))))
 
+(ert-deftest agent-desk-commands ()
+  (let* ((commands '(((name . "ndl") (word . "本を探す") (from . "自分の")) ((name . "mcp") (word . "MCP") (from . "")) ((name . "clear") (word . "") (from . ""))))
+         (table (agent-desk--command-table commands)) (meta (cdr (completion-metadata "" table nil))))
+    (should (equal (all-completions "" table) '("ndl" "mcp" "clear"))) ; サーバーの並び（よく使う順）のまま
+    (should (eq (alist-get 'display-sort-function meta) 'identity))
+    (should (string-match-p "本を探す.*自分の" (funcall (alist-get 'annotation-function meta) "ndl")))
+    (should-not (funcall (alist-get 'annotation-function meta) "知らない")))
+  (agent-desk-test--with-desk
+    (setq agent-desk--selected "one terminal_1")
+    (let ((card (agent-desk--current)) did)
+      (cl-letf (((symbol-function 'agent-desk-set-model) (lambda () (push 'model did))) ((symbol-function 'agent-desk-end-session) (lambda () (push 'quit did)))
+                ((symbol-function 'agent-desk-claude) (lambda () (push 'usage did))) ((symbol-function 'agent-desk-keys) (lambda () (push 'live did)))
+                ((symbol-function 'y-or-n-p) (lambda (_) t)))
+        (dolist (do '("model" "quit" "usage" "live")) (agent-desk--after-command card "x" `((do . ,do))))
+        (should (equal did '(live usage quit model)))
+        (should agent-desk--keys-until)
+        (setq agent-desk--keys-until nil)
+        (agent-desk--after-command card "clear" '((do . "confirm") (ask . "よいか")))
+        (should (equal (pop sent) '("/api/command" (name . "clear") (confirmed . t) (s . "one") (p . "terminal_1"))))
+        ;; 選んでいるものが変わったら、別のセッションの選択を開かない
+        (setq agent-desk--selected "two terminal_1" did nil)
+        (dolist (do '("model" "quit" "live")) (agent-desk--after-command card "x" `((do . ,do))))
+        (should-not did)))
+    (let ((card (car agent-desk--cards)))
+      (save-window-excursion
+        (agent-desk--after-command card "ndl" '((do . "write") (text . "/ndl ")))
+        (with-current-buffer (agent-desk--draft card)
+          (should (equal (buffer-string) "/ndl "))
+          (kill-buffer))))))
+
 (ert-deftest agent-desk-reply-keeps-text-on-failure ()
   (let ((agent-desk--cards nil) (sent 0) fail)
     (with-temp-buffer

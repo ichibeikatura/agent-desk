@@ -203,3 +203,11 @@ table.list select { font: inherit; font-size: 12px; }
 #detail .live .hint { color: var(--sub); }
 #detail .live input { font: inherit; font-size: 13px; width: 190px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); }
 #detail.livemode .pane.screen { box-shadow: inset 0 0 0 2px var(--working); }
+#commands { width: min(760px, 92vw); padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
+#commands .find { width: 100%; font: inherit; padding: 6px; margin: 8px 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+#commands .list { height: 46vh; overflow: auto; }
+#commands .command { display: grid; grid-template-columns: minmax(130px, auto) 1fr auto; gap: 10px; align-items: baseline; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+#commands .command.on, #commands .command:hover { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
+#commands .word { color: var(--sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#commands .from { color: var(--sub); font-size: 11px; }
+#commands .sure { padding: 8px; border: 1px solid var(--asking); border-radius: 6px; margin-top: 8px; }

@@ -738,7 +738,8 @@ const LIVE_ECHO = 80;  // キーを届けてから、画面を取り直すまで
 const LIVE_KEYS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "enter", Escape: "esc",
                     Tab: "tab", Backspace: "backspace", " ": "space" };
 const LIVE_PASTE = 200;  // これより長い貼り付けは断る（1字ずつ届けるので）
-const live = { key: null, opened: false, calm: 0, timer: 0, note: "" };
+const LIVE_WAIT = 4000;  // 打った命令の画面が、これだけ待っても開かなければ、直接操作を終える
+const live = { key: null, opened: false, calm: 0, timer: 0, note: "", until: 0 };
 const keyQueue = [];
 let keySending = false, echoTimer = 0;
 
@@ -764,13 +765,14 @@ function pass(...presses) {
 }
 
 const press = (name) => /^[0-9]$/.test(name) ? { key: name, typed: true } : { key: name };
-const liveButton = () => el("button", { type: "button", onclick: startLive }, "直接操作で答える");
+const liveButton = () => el("button", { type: "button", onclick: () => startLive() }, "直接操作で答える");
 
-function startLive() {
+// waiting は、打った命令の画面が開くのを待っているとき（開かないまま済む命令なら、少し待って自分で終わる）
+function startLive(waiting = false) {
   if (!current()) return;
   setTab("screen");
   clearInterval(live.timer);
-  Object.assign(live, { key: view.key, opened: false, calm: 0, note: "", timer: setInterval(() => loadScreen(), LIVE_POLL) });
+  Object.assign(live, { key: view.key, opened: false, calm: 0, note: "", until: waiting ? Date.now() + LIVE_WAIT : 0, timer: setInterval(() => loadScreen(), LIVE_POLL) });
   paintLive();
   $(".live-input").value = "";
   $(".live-input").focus();
@@ -793,6 +795,7 @@ function watchLive(state) {
   if (!live.key) return;
   if (state !== "ready") { live.opened = true; live.calm = 0; }
   else if (live.opened && ++live.calm >= 2) stopLive("入力待ちに戻ったので、直接操作を終えました。");
+  else if (!live.opened && live.until && Date.now() > live.until) stopLive();
 }
 
 function paintLive() {
@@ -806,7 +809,7 @@ function paintLive() {
 
 function setupLive() {
   const input = $(".live-input");
-  $(".live-on").addEventListener("click", startLive);
+  $(".live-on").addEventListener("click", () => startLive());
   $(".live-off").addEventListener("click", () => stopLive());
   // 変換を決めた字と貼り付けた字は、欄に入ったものを1字ずつ届けて空にする
   const flush = () => {
@@ -829,6 +832,107 @@ function setupLive() {
   });
   // ほかのところを押したらやめる（ブラウザの外へ移っただけなら続ける）
   input.addEventListener("blur", () => setTimeout(() => { if (document.hasFocus() && document.activeElement !== input) stopLive(); }, 0));
+}
+
+// ---- スラッシュコマンド：名前で選ぶ。どう動かすか（do）はサーバーが決める ----
+
+const commandBox = document.getElementById("commands");
+const picking = { card: null, list: [], shown: [], at: 0, name: "" };
+
+async function openCommands() {
+  const card = current();
+  if (!card || commandBox.open) return;
+  stopLive();
+  Object.assign(picking, { card, list: [], shown: [], at: 0 });
+  commandBox.querySelector(".dtitle").textContent = "/ コマンド → " + (isManager() ? "会話の相手" : card.session);
+  commandBox.querySelector(".error").textContent = "";
+  commandBox.querySelector(".sure").hidden = true;
+  commandBox.querySelector(".find").value = "";
+  commandBox.showModal();
+  commandBox.querySelector(".find").focus();
+  paintCommands();
+  try { picking.list = (await api(`/api/commands?${q(card)}`)).commands; paintCommands(); }
+  catch (e) { commandBox.querySelector(".error").textContent = e.message; }
+}
+
+// 名前の頭が合うもの、名前の途中が合うもの、説明が合うものの順（それぞれの中は、よく使う順）
+function matchCommands(list, text) {
+  const word = text.trim().replace(/^\//, "").toLowerCase();
+  if (!word) return list;
+  const rank = (c) => { const n = c.name.toLowerCase(); return n.startsWith(word) || n.includes(":" + word) ? 0 : n.includes(word) ? 1 : (c.word || "").toLowerCase().includes(word) ? 2 : 3; };
+  return list.map(c => [rank(c), c]).filter(([r]) => r < 3).sort((a, b) => a[0] - b[0]).map(([, c]) => c);
+}
+
+function paintCommands() {
+  picking.shown = matchCommands(picking.list, commandBox.querySelector(".find").value);
+  picking.at = Math.max(0, Math.min(picking.at, picking.shown.length - 1));
+  commandBox.querySelector(".list").replaceChildren(...picking.shown.map((c, i) =>
+    el("div", { className: "command" + (i === picking.at ? " on" : ""), onclick: () => runCommand(c.name) },
+       el("b", {}, "/" + c.name), el("span", { className: "word" }, c.word || ""), el("span", { className: "from" }, c.from || ""))));
+  const on = commandBox.querySelector(".command.on");
+  if (on) on.scrollIntoView({ block: "nearest" });
+}
+
+async function runCommand(name, confirmed = false) {
+  const { card } = picking, error = commandBox.querySelector(".error");
+  error.textContent = "";
+  let got;
+  try { got = await api("/api/command", { s: card.session, p: card.pane, name, confirmed }); }
+  catch (e) { error.textContent = e.message; return; }
+  if (got.do === "confirm") {
+    picking.name = name;
+    commandBox.querySelector(".sure .text").textContent = got.ask;
+    commandBox.querySelector(".sure").hidden = false;
+    commandBox.querySelector(".sure .no").focus();
+    return;
+  }
+  commandBox.close();
+  const pick = (index) => {  // モデル・考える深さの選択を開く
+    const select = detail.querySelectorAll(".mprefs select")[index];
+    if (!select || select.disabled) return showError("作業中・返事待ちの間は変えられません");
+    select.focus();
+    try { select.showPicker(); } catch { /* 開けないブラウザでは、選ぶところに移るだけ */ }
+  };
+  if (got.do === "model") pick(0);
+  else if (got.do === "effort") pick(1);
+  else if (got.do === "usage") select("claude");
+  else if (got.do === "quit") $(".quit").click();
+  else if (got.do === "write") {
+    const area = $(".reply textarea");
+    area.value = got.text + area.value;
+    area.focus();
+    area.setSelectionRange(area.value.length, area.value.length);
+  } else if (got.do === "live") startLive(true);
+  else { setTab("screen"); setTimeout(refresh, 400); }
+}
+
+function setupCommands() {
+  const find = commandBox.querySelector(".find");
+  $(".slash").addEventListener("click", openCommands);
+  commandBox.querySelector(".close").addEventListener("click", () => commandBox.close());
+  commandBox.querySelector(".sure .send").addEventListener("click", () => runCommand(picking.name, true));
+  commandBox.querySelector(".sure .no").addEventListener("click", () => { commandBox.querySelector(".sure").hidden = true; find.focus(); });
+  find.addEventListener("input", () => { picking.at = 0; commandBox.querySelector(".sure").hidden = true; paintCommands(); });
+  find.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      picking.at += e.key === "ArrowDown" ? 1 : -1;
+      paintCommands();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const typed = find.value.trim().replace(/^\//, ""), top = picking.shown[picking.at];
+      // 引数まで打ったものと、一覧にない名前は、打ったとおりに頼む
+      const name = typed.includes(" ") || !top ? typed : top.name;
+      if (name) runCommand(name);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || isStatus() || !current()) return;
+    if (e.target.closest("textarea, input, select, dialog, [contenteditable]")) return;
+    e.preventDefault();
+    openCommands();
+  });
 }
 
 // ---- 操作 ----
@@ -1096,6 +1200,7 @@ window.addEventListener("hashchange", () => select(location.hash.slice(1) ? deco
 setupDetail();
 setupDiff();
 setupNew();
+setupCommands();
 select(view.key);
 refresh();
 refreshStatus();

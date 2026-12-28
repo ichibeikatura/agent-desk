@@ -63,6 +63,37 @@ def command_for(claude, name, remote, model="", effort=""):
     return words
 
 
+# 入力欄の上の罫線。会話に名前が付いていると（/rename・/branch のあと）、右端に名前が入る：
+#   `──────── あいう ─`（長い名前なら `長長長…長 ─`）。2026-12-29 実測、Claude Code v2.1.358
+RULE = re.compile(r"^(─+|\S.* ─+)$")
+
+
+def typed_text(ansi):
+    """入力欄に打ってある文（`dump-screen --ansi` の画面から）。薄い字の例文や、次に打つ文の提案は除く。入力欄がなければ None。"""
+    lines = [(line, re.sub(r"\x1b\[[0-9;:?]*[A-Za-z]", "", line).strip()) for line in ansi.splitlines()]
+    found = None
+    for (_, before), (raw, plain) in zip(lines, lines[1:]):
+        if plain.startswith("❯") and RULE.match(before):
+            found = raw
+    if found is None:
+        return None
+    text, faint = "", False
+    for m in re.finditer(r"\x1b\[([0-9;:]*)m|\x1b\[[0-9;:?]*[A-Za-z]|(.)", found):
+        if m.group(2):
+            text += "" if faint else m.group(2)
+        elif m.group(1) is not None:
+            parts = [int(p or 0) for p in re.split(r"[;:]", m.group(1))]
+            while parts:
+                p = parts.pop(0)
+                if p in (38, 48, 58) and parts:  # 色の指定の中の 2 を、薄い字の 2 と読み違えない
+                    del parts[:4 if parts[0] == 2 else 2]
+                elif p in (0, 22):
+                    faint = False
+                elif p == 2:
+                    faint = True
+    return text.split("❯", 1)[-1].strip()
+
+
 def screen_state(screen):
     """起動直後の画面が、入力を待っているか（ready）、フォルダの信頼確認か（trust）、まだか（None）。"""
     if TRUST.search(screen):
@@ -70,6 +101,6 @@ def screen_state(screen):
     lines = [l.strip() for l in screen.splitlines()]
     for before, line in zip([""] + lines, lines):
         # 入力欄は罫線の直後の「❯」の行。空のときも、薄い例文（Try "…"）が入っているときもある
-        if line.startswith(("❯", ">")) and before and set(before) <= {"─"}:
+        if line.startswith(("❯", ">")) and RULE.match(before):
             return "ready"
     return None

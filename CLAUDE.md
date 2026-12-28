@@ -7,9 +7,12 @@ zellij で動く Claude Code（ほかの AI の CLI は対象にしない）を�
 - **依存を足さない。** Python は標準ライブラリだけ、画面は素の HTML・CSS・JS（ビルドなし）。外部コマンドは `zellij` と `git`（変更の確認で読むだけ）だけ
 - `desk/hook.py` は Claude Code の全セッションの hook から呼ばれる。macOS の `/usr/bin/python3`（3.9）で動く書き方にし、何があっても 0 で終わり、Claude Code を待たせない。zellij の外では何もしない
 - hook の記録（`~/.local/state/agent-desk/events.jsonl`）の項目を変えたら、`store.state_of` とテストも直す。実際に使う hook は `desk.sh hooks` が `~/.local/share/agent-desk/hook.py` に写したもの（直したら `desk.sh hooks` をやり直す）
-- **ペインに打ち込むのは、本人が画面で書いた文と押したキーだけ。** 自動で答えたり、許可を出したりしない（まとめ役を足すときも同じ）。例外は次の2つだけ
+- **ペインに打ち込むのは、本人が画面で書いた文と押したキーだけ。** 自動で答えたり、許可を出したりしない（まとめ役を足すときも同じ）。例外は次の3つだけ
   - 本人が「終える」を押したときの決まった文（作業ログの依頼と `/exit`。zellij-send の `Q` と同じ文）
   - 本人が画面で、Claude Code のセッション（会話の相手 `desk-manager` か、各セッション）のモデルか考える深さを選んだときの `/model 〜`・`/effort 〜`。そのセッションの手が空いているときだけ（`server.BUSY` でない）、1つずつ打つ。打った結果に確認の画面が出たら（例：Fable 5.2 の使用クレジット）、Esc で取り消して本人に知らせる。ほかの答えは選ばない
+  - 本人が一覧から選んだ（か名前を打った）スラッシュコマンド。`Desk.must_be_ready` を通ったときだけ（入力待ちの画面で、入力欄が空）。`/clear` は一度確かめる
+- スラッシュコマンドの一覧と動き（`kind`）は `desk/commands.py` の表だけに置く。画面は、サーバーが返す `do` のとおりに動く。ペインに `/` を打って一覧を読み取らない。表に足すときは、引数なしで打って画面が開くかを実機で確かめる（使い捨ての `CLAUDE_CONFIG_DIR` と、にせの `ANTHROPIC_API_KEY` で起動すれば、AI は動かない）
+- `/名前 引数` を丸ごと貼り付けて `[Pasted text]` に畳まれると、命令にならず AI への文になる。長いものは `/名前 ` をキーで打ってから引数を貼る（`Desk.send`）
 - `/model`・`/effort` はセッションの中から打っても `~/.claude/settings.json` に全体の既定として保存される（2.1.357 で実測）。打つ前に `model`・`effortLevel`・`modelSettings` を覚えておき、打ったあと戻す（`claude_info.Info.model_snapshot`・`restore_models`）。動いているセッションのモデルは、戻しても変わらない
 - 終える手順は zellij-send の `zellij-send-quit` に合わせる：作業中・質問・許可待ちならログを頼まず断る。質問の画面に `/exit` を打ち込まない（選択の確定になる）。ログが書き終わらなければ消さずに残す
 - 打ち込みの作法は zellij-send の実測に合わせる：本文は `paste` のあと 0.3 秒おいて Enter（`write 13`）。Claude Code の選択肢は数字のキー1つを `write` で送り、Enter を足さない（`~/Documents/github/zellij-send/zellij-send-core.el` の `[:number-keys]` の実測メモ）

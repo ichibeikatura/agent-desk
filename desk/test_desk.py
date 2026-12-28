@@ -3,7 +3,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import datetime, subprocess, time
-import claude_info, diff, hook, launch, server, status, store
+import claude_info, commands, diff, hook, launch, server, status, store
 
 ENV = {"ZELLIJ_SESSION_NAME": "work00", "ZELLIJ_PANE_ID": "1"}
 
@@ -200,6 +200,22 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(launch.screen_state("────\n❯ Try \"how does <filepath> work?\"\n────"), "ready")
         self.assertEqual(launch.screen_state("────\n❯\n────"), "ready")
         self.assertIsNone(launch.screen_state("本文\n 1. ❯ のある行"))
+
+    def test_named_session(self):
+        """/rename や /branch のあとは、入力欄の上の罫線に名前が入る。"""
+        line = "─" * 40
+        for before in ("─" * 20 + " あいう ─", "─" * 9 + " /clear (Branch) ─", "長" * 30 + " ─"):
+            self.assertEqual(launch.screen_state(before + "\n❯ \n" + line), "ready")
+        self.assertIsNone(launch.screen_state(line + "\n  Ask · 動物\n\n  ❯ 1. 犬\n    2. 猫"))
+
+    def test_typed_text(self):
+        line = "\x1b[38;5;240m" + "─" * 20 + "\x1b[m"
+        box = lambda inside: "本文\n" + line + "\n" + inside + "\n" + line + "\n  ⏵⏵ auto mode on"
+        self.assertEqual(launch.typed_text(box("\x1b[m❯\xa0")), "")
+        self.assertEqual(launch.typed_text(box("\x1b[m❯\xa0\x1b[mabc 漢")), "abc 漢")
+        self.assertEqual(launch.typed_text(box("\x1b[m❯ \x1b[39m\x1b[22m\x1b[2m\x1b[23m誤植を直して")), "")  # 次に打つ文の提案
+        self.assertEqual(launch.typed_text(box("❯ \x1b[38;2;10;2;2mabc\x1b[2m薄い\x1b[22mde")), "abcde")
+        self.assertIsNone(launch.typed_text(line + "\n  Select model\n  ❯ 1. Default"))
 
     def test_command(self):
         self.assertEqual(launch.command_for("claude", "w00", True), ["claude", "--remote-control", "w00"])
@@ -528,6 +544,106 @@ class ManagerPrefsTest(unittest.TestCase):
             f.write('{"message":{"model":"claude-opus-5-5"}}\n{"message":{"model":"<synthetic>"}}\n{"message":{"model":"claude-fable-5-2"}}\n')
         self.assertEqual(server.model_in(f.name), "claude-fable-5-2")
         os.remove(f.name)
+
+
+class CommandTest(unittest.TestCase):
+    INFO = {"skills": [{"name": "ndl", "desc": "本を探す", "from": "自分の", "state": "on", "count": 25, "call": True},
+                       {"name": "quiet", "desc": "", "from": "自分の", "state": "on", "count": 9, "call": False},
+                       {"name": "gone", "desc": "", "from": "自分の", "state": "off", "count": 9, "call": True},
+                       {"name": "verify", "desc": "同じ名前", "from": "自分の", "state": "on", "count": 0, "call": True}],
+            "plugins": [], "off": ["gone"]}
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        for target, value in (("USED", os.path.join(self.root, "state", "commands.json")), ("HOME", self.root)):
+            patch = mock.patch.object(commands, target, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(commands.claude_info, "CLAUDE", os.path.join(self.root, ".claude"))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.put(".claude/commands/mine.md", "---\ndescription: 自作\n---\n本文")
+        self.put("repo/.git/x", "")
+        self.put("repo/.claude/skills/deep/SKILL.md", "---\nname: deep\ndescription: 深い\n---\n")
+        self.put("repo/.claude/skills/hidden/SKILL.md", "---\nname: hidden\nuser-invocable: false\n---\n")
+        self.put("repo/sub/.claude/commands/fix.md", "直す")
+        self.put(".claude/commands/bad name.md", "")
+
+    def put(self, path, text):
+        path = os.path.join(self.root, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_catalog(self):
+        found = commands.catalog(self.INFO, os.path.join(self.root, "repo", "sub"))
+        names = [c["name"] for c in found]
+        self.assertEqual(names[0], "ndl")  # よく使うものが上
+        self.assertEqual(len(names), len(set(names)))
+        for name in ("deep", "fix", "mine", "clear", "mcp"):
+            self.assertIn(name, names)
+        for name in ("hidden", "quiet", "gone", "bad name"):
+            self.assertNotIn(name, names)
+        self.assertEqual(next(c for c in found if c["name"] == "verify")["from"], "")  # 組み込みが先
+        self.assertNotIn("deep", [c["name"] for c in commands.catalog(self.INFO, self.root)])
+        for _ in range(30):
+            commands.note_used("mcp")
+        self.assertEqual(commands.catalog(self.INFO, "")[0]["name"], "mcp")
+
+    def desk(self, state="done", typed=""):
+        desk = server.Desk()
+        for name, value in (("find", {"state": state, "cwd": ""}), ("send", None)):
+            patch = mock.patch.object(desk, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        desk.info = mock.Mock()
+        desk.info.read.return_value = self.INFO
+        screen = "本文" if typed is None else "────\n❯ %s\n────" % typed
+        patch = mock.patch.object(server, "zellij", return_value=screen)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return desk
+
+    def test_kinds(self):
+        desk = self.desk()
+        do = lambda name, **kw: desk.command("a", "terminal_1", name, **kw)
+        self.assertEqual([do(n)["do"] for n in ("/model", "effort", "usage", "status", "exit")], ["model", "effort", "usage", "usage", "quit"])
+        self.assertEqual(do("ndl"), {"do": "write", "text": "/ndl "})
+        self.assertEqual(do("mcp add x"), {"do": "write", "text": "/mcp add x"})
+        self.assertEqual(do("clear")["do"], "confirm")
+        desk.send.assert_not_called()
+        self.assertEqual(do("clear", confirmed=True)["do"], "sent")
+        self.assertEqual(do("mcp")["do"], "live")
+        self.assertEqual(do("/unknown-one")["do"], "live")
+        self.assertEqual([c.args[2] for c in desk.send.call_args_list], ["/clear", "/mcp", "/unknown-one"])
+        self.assertEqual(commands.used()["mcp"]["count"], 2)
+
+    def test_refuses(self):
+        for given, name in [({"state": "working"}, "mcp"), ({"state": "asking"}, "compact"), ({"state": "permission"}, "x"),
+                            ({"typed": None}, "mcp"), ({"typed": "書きかけ"}, "mcp"), ({}, ""), ({}, "a;b"), ({}, "../x")]:
+            desk = self.desk(**given)
+            with self.assertRaises(server.Problem):
+                desk.command("a", "terminal_1", name)
+            desk.send.assert_not_called()
+        self.assertEqual(self.desk("working").command("a", "terminal_1", "ndl")["do"], "write")  # 書くだけなら、作業中でもよい
+
+    def test_long_arguments(self):
+        desk = server.Desk()
+        with mock.patch.object(desk, "check"), mock.patch.object(server, "zellij") as z, mock.patch.object(server.time, "sleep"):
+            typed = lambda text: (z.reset_mock(), desk.send("a", "terminal_1", text), [(c.args[3], c.args[-1]) for c in z.call_args_list])[-1]
+            self.assertEqual(typed("/ndl 短い"), [("paste", "/ndl 短い"), ("write", "13")])
+            self.assertEqual(typed("/ndl " + "長" * 400), [("write-chars", "/ndl "), ("paste", "長" * 400), ("write", "13")])
+            self.assertEqual(typed("/ndl a\nb\nc\nd"), [("write-chars", "/ndl "), ("paste", "a\nb\nc\nd"), ("write", "13")])
+            self.assertEqual(typed("ふつうの" + "長" * 400)[0][0], "paste")
+            self.assertEqual(typed("/Users/me/a.txt を見て" + "長" * 400)[0][0], "paste")
+            z.reset_mock()
+            for text in ("/model opus", " /effort high", "/model"):  # 全体の既定まで変わる
+                with self.assertRaises(server.Problem):
+                    desk.send("a", "terminal_1", text)
+            z.assert_not_called()
+            desk.send("a", "terminal_1", "/model opus", chosen=True)
+            self.assertEqual(z.call_count, 2)
 
 
 class SessionPrefsTest(unittest.TestCase):
