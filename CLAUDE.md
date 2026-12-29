@@ -2,6 +2,13 @@
 
 zellij で動く Claude Code（ほかの AI の CLI は対象にしない）を、ブラウザの1画面（左にツリー、右に選んだものを大きく）で見て返事をする道具。使い方としくみは README.md。
 
+## 役目（本人と決めたこと。2026-12-29）
+
+- **散らかす時間は zellij-send、片づける時間は agent-desk。** 本人は Emacs で気の向くままバッファを開き、その中で `M-x zellij-send` でエージェントを増やしていく（エージェントもただのバッファ。見張りも通知もいらず、サーバーなしで動く）。収集がつかなくなったら `M-x agent-desk` で、AI の作業を一気に終わらせる
+- だから2つは1つにまとめない。zellij-send は残し、店じまいしない。agent-desk が引き継いだのは zellij-send-dashboard の役目
+- agent-desk は「手番」（質問・許可待ちと、まだ見ていない「終わった」）を減らす道具：残りの数を見せ、片づけたら次の手番へ進む。片づける間は黒板に飛ばさず、ここで読み書きする。黒板に出るのは `z` だけ
+- Emacs のキーは zellij-send に合わせる：一覧はダッシュボード（`RET` `o` `e` `a` `l` `i` `c` `Q` `g` `1`〜`3`）、書く欄は黒板（`C-c C-a` のメニューの文字も）。足すキーはこれとぶつからないようにする
+
 ## 守ること
 
 - **依存を足さない。** Python は標準ライブラリだけ、画面は素の HTML・CSS・JS（ビルドなし）。外部コマンドは `zellij` と `git`（変更の確認で読むだけ）だけ
@@ -16,6 +23,7 @@ zellij で動く Claude Code（ほかの AI の CLI は対象にしない）を�
 - `/model`・`/effort` はセッションの中から打っても `~/.claude/settings.json` に全体の既定として保存される（2.1.357 で実測）。打つ前に `model`・`effortLevel`・`modelSettings` を覚えておき、打ったあと戻す（`claude_info.Info.model_snapshot`・`restore_models`）。動いているセッションのモデルは、戻しても変わらない
 - 終える手順は zellij-send の `zellij-send-quit` に合わせる：作業中・質問・許可待ちならログを頼まず断る。質問の画面に `/exit` を打ち込まない（選択の確定になる）。ログが書き終わらなければ消さずに残す
 - 打ち込みの作法は zellij-send の実測に合わせる：本文は `paste` のあと 0.3 秒おいて Enter（`write 13`）。Claude Code の選択肢は数字のキー1つを `write` で送り、Enter を足さない（`~/Documents/github/zellij-send/zellij-send-core.el` の `[:number-keys]` の実測メモ）
+- 次の手番へ進むのは、本人が送った・答えた・終えたすぐあとだけ。よそへ移っていたか、書きかけの文があれば動かさない。進んだ直後に押した番号は、次の質問の答えにしない（Emacs は `agent-desk--answered`、ブラウザは書く欄にカーソルを置く）
 - 決まった頼みごと（`server.RECORD_REQUEST`）は返事の欄に入れるだけ。送るのは本人
 - 送った文（`~/.local/state/agent-desk/sent.json`）を覚えるのは、画面から本人が送ったとき（`/api/send`）だけ。まとめ役の `desk send` や、終えるときの決まった文は入れない
 - 直接操作（ブラウザの「直接操作」、Emacs の `k`）は、本人が始めたときだけ入る（質問が出ても、窓やフォーカスを勝手に奪わない）。文字は1字ずつ `/api/key` の `char` で、キーは `server.KEYS` にある名前だけを受ける。抜ける判定は `launch.screen_state` が `ready` に戻ったかだけで見て、画面の中身は解釈しない

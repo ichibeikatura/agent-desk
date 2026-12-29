@@ -211,3 +211,5 @@ table.list select { font: inherit; font-size: 12px; }
 #commands .word { color: var(--sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #commands .from { color: var(--sub); font-size: 11px; }
 #commands .sure { padding: 8px; border: 1px solid var(--asking); border-radius: 6px; margin-top: 8px; }
+.node.pending .elapsed { font-weight: 600; }
+.node.pending.done .elapsed { color: var(--done, #2b8a3e); }

@@ -425,6 +425,111 @@
       (agent-desk-new-create)
       (should (equal (cdr (pop sent)) '((cwd . "~/a") (name . "") (remote . :false) (message . "一行目\n二行目") (model . "opus") (effort . "")))))))
 
+(ert-deftest agent-desk-pending ()
+  "手番：質問・許可待ちと、まだ見ていない「終わった」。見たら減り、新しく終わればまた手番。"
+  (agent-desk-test--with-desk
+    (let ((ask (agent-desk-test--card "ask" "asking")) (one (agent-desk-test--card "one" "done" '(since . 5))) (busy (agent-desk-test--card "two" "working")))
+      (setq agent-desk--cards (list ask one busy) agent-desk--selected "one terminal_1")
+      (should (equal (mapcar #'agent-desk--pending-p agent-desk--cards) '(t t nil)))
+      (should (string-match-p "あと 2" (agent-desk--tree-text 60)))
+      (agent-desk--see) ; 窓に出ていなければ、見たことにしない
+      (should (agent-desk--pending-p one))
+      (cl-letf (((symbol-function 'agent-desk--main-window) (lambda () (selected-window))) ((symbol-function 'frame-focus-state) (lambda (&rest _) nil)))
+        (agent-desk--see) ; 画面の前にいなければ、見たことにしない
+        (should (agent-desk--pending-p one))
+        (cl-letf (((symbol-function 'frame-focus-state) (lambda (&rest _) t))) (agent-desk--see)))
+      (should-not (agent-desk--pending-p one))
+      (setq agent-desk--saved 'unread) ; 起動し直しても覚えている
+      (should-not (agent-desk--pending-p one))
+      (should (agent-desk--pending-p (agent-desk-test--card "one" "done" '(since . 9))))
+      (setq agent-desk--quits '((ask (step . "") (end . 0))))
+      (should-not (agent-desk--pending-p ask)))))
+
+(ert-deftest agent-desk-advance ()
+  "片づけたら次の手番へ進む。本人がよそへ移っていたら動かさない。"
+  (agent-desk-test--with-desk
+    (setq agent-desk--cards (list (agent-desk-test--card "a" "asking") (agent-desk-test--card "b" "permission") (agent-desk-test--card "c" "done") (agent-desk-test--card "d" "working"))
+          agent-desk--selected "b terminal_1")
+    (let ((agent-desk--answered nil) (agent-desk--leaving nil) (agent-desk-advance t))
+      (cl-letf (((symbol-function 'agent-desk--select) (lambda (key &optional _) (setq agent-desk--selected key agent-desk--answered nil))))
+        (agent-desk--advance "b terminal_1" "x")
+        (should (equal agent-desk--selected "c terminal_1"))
+        (should agent-desk--answered) ; 続けて押した番号を、次の答えにしない
+        (agent-desk--advance "b terminal_1" "x") ; もう別のものを見ている
+        (should (equal agent-desk--selected "c terminal_1"))
+        (agent-desk-next-waiting)
+        (should (equal agent-desk--selected "a terminal_1"))
+        ;; 番号で答えたあと、続けて質問が出ている間は動かず、片づいたら進む
+        (setq agent-desk--leaving (cons "a terminal_1" (float-time)))
+        (agent-desk--leave-answered)
+        (should (equal agent-desk--selected "a terminal_1"))
+        (setf (alist-get 'state (car agent-desk--cards)) "working")
+        (agent-desk--leave-answered)
+        (should (equal agent-desk--selected "b terminal_1"))
+        (should-not agent-desk--leaving)
+        ;; 直接操作で答えたときも、操作が終わってから進む
+        (setq agent-desk--selected "b terminal_1")
+        (let ((agent-desk--key-queue nil) (agent-desk--key-sending t) (on t))
+          (agent-desk--press '((key . "enter")))
+          (should (equal (car agent-desk--leaving) "b terminal_1"))
+          (setf (alist-get 'state (cadr agent-desk--cards)) "working")
+          (cl-letf (((symbol-function 'agent-desk--keys-on-p) (lambda () on)))
+            (agent-desk--leave-answered)
+            (should (equal agent-desk--selected "b terminal_1"))
+            (setq on nil)
+            (agent-desk--leave-answered)
+            (should (equal agent-desk--selected "c terminal_1"))))
+        (setf (alist-get 'state (cadr agent-desk--cards)) "permission")
+        (setq agent-desk--selected "b terminal_1")
+        (let ((agent-desk-advance nil)) (agent-desk--advance "b terminal_1" "x"))
+        (should (equal agent-desk--selected "b terminal_1"))))))
+
+(ert-deftest agent-desk-keys-match-zellij-send ()
+  "zellij-send のダッシュボードと黒板と、同じキーで同じことをする。"
+  (pcase-dolist (`(,key . ,command) '(("RET" . agent-desk-open) ("o" . agent-desk-visit) ("e" . agent-desk-reply) ("a" . agent-desk-history) ("l" . agent-desk-log)
+                                      ("i" . agent-desk-interrupt) ("c" . agent-desk-compact) ("Q" . agent-desk-end-session) ("1" . agent-desk-answer) ("3" . agent-desk-answer)
+                                      ("g" . agent-desk-refresh) ("?" . agent-desk-help) ("C-c C-a" . agent-desk-menu)))
+    (should (eq (lookup-key agent-desk-tree-mode-map (kbd key)) command)))
+  (pcase-dolist (`(,key . ,command) '(("C-c C-c" . agent-desk-reply-send) ("C-c C-a" . agent-desk-menu) ("C-c C-k" . agent-desk-interrupt) ("C-c C-t" . agent-desk-keys)
+                                      ("C-c C-s" . agent-desk-command) ("C-c C-n" . agent-desk-next-agent) ("M-p" . agent-desk-sent-previous)))
+    (should (eq (lookup-key agent-desk-reply-mode-map (kbd key)) command)))
+  ;; 案内に書いたキーは、全部つながっている
+  (dolist (section '("片づける" "見る" "ほか"))
+    (dolist (row (cdr (assoc section agent-desk--help)))
+      (unless (equal (car row) "1-9")
+        (dolist (key (split-string (car row))) (should (commandp (lookup-key agent-desk-tree-mode-map (kbd key)))))))))
+
+(ert-deftest agent-desk-writing-acts-on-its-card ()
+  "書く欄で呼んだ命令は、その欄の相手に届く。"
+  (agent-desk-test--with-desk
+    (setq agent-desk--selected "two terminal_1")
+    (with-temp-buffer
+      (agent-desk-reply-mode)
+      (setq agent-desk--card (car agent-desk--cards))
+      (agent-desk-interrupt)
+      (should (equal agent-desk--selected "one terminal_1"))
+      (should (equal (assoc "/api/key" sent) '("/api/key" (key . "esc") (s . "one") (p . "terminal_1")))))
+    (when agent-desk--fetch-timer (cancel-timer agent-desk--fetch-timer))
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil))) (agent-desk-compact))
+    (should-not (assoc "/api/command" sent))
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))) (agent-desk-compact))
+    (should (equal (assoc "/api/command" sent) '("/api/command" (name . "compact") (s . "one") (p . "terminal_1"))))))
+
+(ert-deftest agent-desk-log-opens-file ()
+  (agent-desk-test--with-desk
+    (let* ((dir (make-temp-file "agent-desk" t)) (log (expand-file-name ".zellij-send/claude-log.md" dir)))
+      (unwind-protect
+          (save-window-excursion
+            (setq agent-desk--cards (list (agent-desk-test--card "one" "done" (cons 'cwd dir) '(place . "~/x"))) agent-desk--selected "one terminal_1")
+            (should-error (agent-desk-log) :type 'user-error)
+            (make-directory (file-name-directory log))
+            (write-region "## 時刻\n\n返事\n" nil log nil 'quiet)
+            (agent-desk-log)
+            (should (file-equal-p buffer-file-name log))
+            (should view-mode)
+            (kill-buffer))
+        (delete-directory dir t)))))
+
 (ert-deftest agent-desk-sent-walk ()
   (with-temp-buffer
     (agent-desk-reply-mode)

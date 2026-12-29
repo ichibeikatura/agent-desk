@@ -100,6 +100,74 @@ async function act(path, body) {
   catch (e) { showError(e); return false; }
 }
 
+// ---- 手番：質問・許可待ちと、まだ見ていない「終わった」「エラー」（Emacs の画面と同じ数え方） ----
+
+let seen = {};  // カード → 見たときの since
+try { seen = JSON.parse(localStorage.getItem("seen")) || {}; } catch { /* 壊れていれば、まだ何も見ていないことにする */ }
+
+function isPending(card) {
+  const quit = view.quits[card.session];
+  if (quit && !quit.end) return false;
+  return ORDER[card.state] === 0 || (["done", "error"].includes(card.state) && seen[card.session + " " + card.pane] !== card.since);
+}
+
+// 右に出ているものを、見たことにする（この画面を見ているときだけ）
+function see() {
+  const card = isManager() ? null : current();
+  if (!card || !document.hasFocus() || !["done", "error"].includes(card.state) || !isPending(card)) return;
+  seen[view.key] = card.since;
+  seen = Object.fromEntries(Object.entries(seen).filter(([key]) => view.cards.has(key)));
+  localStorage.setItem("seen", JSON.stringify(seen));
+}
+
+function nextPending() {
+  const keys = [...view.cards.keys()], at = keys.indexOf(view.key);
+  return [...keys.slice(at + 1), ...keys.slice(0, Math.max(at, 0))].find(key => isPending(view.cards.get(key)));
+}
+
+// key を片づけたので、次の手番へ。カーソルは書く欄に置く（続けて押したキーが、次の相手のペインに届かないように）
+function advance(key) {
+  const next = key === view.key && !isManager() && nextPending();
+  if (!next) return;
+  select(next);
+  $(".reply textarea").focus();
+}
+
+// 選択肢のボタンやキーで答えたら、質問が片づくのを待って次へ進む（続けて別の質問が出ている間と、書きかけの文があるときは動かさない）
+const leaving = { key: null, at: 0 };
+function answered() {
+  const card = current();
+  if (card && ORDER[card.state] === 0) Object.assign(leaving, { key: view.key, at: Date.now() });
+}
+function leaveAnswered() {
+  if (!leaving.key || live.key) return;
+  const card = view.cards.get(leaving.key);
+  if (leaving.key !== view.key || Date.now() - leaving.at > 8000 || $(".reply textarea").value) { leaving.key = null; return; }
+  if (card && ORDER[card.state] === 0) return;
+  leaving.key = null;
+  advance(view.key);
+}
+
+function paintPending() {
+  see();
+  const count = [...view.cards.values()].filter(isPending).length, button = document.getElementById("next");
+  document.title = (count ? `(${count}) ` : "") + "agent-desk";
+  document.getElementById("counts").textContent = `${view.cards.size} 件` + (count ? `・あと ${count}` : "");
+  button.hidden = !nextPending();
+  button.textContent = `次の手番（あと ${count}）`;
+}
+
+function setupPending() {
+  const go = () => { const next = nextPending(); if (next) select(next); };
+  document.getElementById("next").addEventListener("click", go);
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "n" || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    if (e.target.closest("textarea, input, select, dialog, [contenteditable]")) return;
+    e.preventDefault();
+    go();
+  });
+}
+
 // ---- 左のツリー ----
 
 function nowLine(card) {
@@ -121,7 +189,8 @@ function paintNode(node, card, label, quitting) {
   node.className = "node " + (card ? card.state : "off") + (node.dataset.key === view.key ? " selected" : "") +
                    (node.classList.contains("root") ? " root" : "") + (quitting ? " quitting" : "");
   node.querySelector(".label").textContent = label;
-  node.querySelector(".elapsed").textContent = quitting ? "終了中" : card ? (ORDER[card.state] === 0 ? LABEL[card.state] + " " : "") + elapsed(card.since) + stillText(card) : "";
+  node.querySelector(".elapsed").textContent = quitting ? "終了中" : card ? (ORDER[card.state] === 0 || (node.dataset.key !== "manager" && isPending(card)) ? LABEL[card.state] + " " : "") + elapsed(card.since) + stillText(card) : "";
+  node.classList.toggle("pending", !!card && node.dataset.key !== "manager" && isPending(card));
   node.querySelector(".line2").textContent = cut(nowLine(card), 80);
 }
 
@@ -336,7 +405,7 @@ function paintSessionPrefs(box, card) {
 // ---- 待っている質問・許可 ----
 
 function optionButton(n, label, description) {
-  return el("button", { type: "button", onclick: () => act("/api/key", { key: String(n) }) },
+  return el("button", { type: "button", onclick: () => { answered(); act("/api/key", { key: String(n) }); } },
             n + ". " + label, description ? el("small", {}, description) : null);
 }
 
@@ -765,6 +834,7 @@ async function pumpKeys() {
 function pass(...presses) {
   const card = current();
   if (!card) return;
+  answered();
   for (const press of presses) keyQueue.push({ s: card.session, p: card.pane, ...press });
   pumpKeys();
 }
@@ -987,9 +1057,12 @@ function setupDetail() {
   const area = $(".reply textarea");
   const send = async (text) => {
     if (!text.trim()) return;
-    if (await act("/api/send", { text })) {
-      if (text === area.value) area.value = "";
+    const key = view.key;
+    if (await act("/api/send", { text }) && key === view.key) {
+      const kept = text !== area.value;  // 送っている間に書き足した文
+      if (!kept) area.value = "";
       loadReply(true);
+      if (!kept) advance(key);
     }
   };
   // 欄が空のときの ↑ で、前に送った文をたどる。書き換えたら、ふつうの ↑ ↓ に戻る
@@ -1068,7 +1141,8 @@ function setupDetail() {
     try {
       const r = await api("/api/quit", { s: card.session, log });
       bar.hidden = true;
-      if (log && !r.log && r.skip) showError(`作業ログは書かせずに閉じます（${r.skip}）`);
+      advance(bar.dataset.key);
+      if (log && !r.log && r.skip) showError(`${card.session}：作業ログは書かせずに閉じます（${r.skip}）`);
       refresh();
     } catch (e) { showError(e); }
   };
@@ -1244,9 +1318,8 @@ async function refresh() {
     renderStatusBox();
     paintDetail();
     loadScreen();
-    const waiting = list.filter(c => ORDER[c.state] === 0).length;
-    document.title = (waiting ? `(${waiting}) ` : "") + "agent-desk";
-    document.getElementById("counts").textContent = `${list.length} 件` + (waiting ? `・返事待ち ${waiting}` : "");
+    leaveAnswered();
+    paintPending();
     document.getElementById("status").textContent = "";
   } catch (e) {
     document.getElementById("status").textContent = "サーバーにつながりません：" + e.message;
@@ -1264,6 +1337,7 @@ setupDetail();
 setupDiff();
 setupNew();
 setupCommands();
+setupPending();
 select(view.key);
 refresh();
 refreshStatus();
