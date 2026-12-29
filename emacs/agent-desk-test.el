@@ -540,6 +540,29 @@
             (kill-buffer))
         (delete-directory dir t)))))
 
+(ert-deftest agent-desk-files-start-in-project ()
+  "ファイルを開くときは、選んでいるエージェントの作業フォルダから始まる。"
+  (agent-desk-test--with-desk
+    (let* ((one (file-name-as-directory (make-temp-file "agent-desk" t))) (two (file-name-as-directory (make-temp-file "agent-desk" t)))
+           (agent-desk--tree-name "*desk-test-tree*") (agent-desk--view-name "*desk-test-view*") (home (expand-file-name "~/")) draft
+           (here (lambda () (mapcar (lambda (name) (buffer-local-value 'default-directory (get-buffer name))) (list agent-desk--tree-name agent-desk--view-name)))))
+      (unwind-protect
+          (progn
+            (mapc #'get-buffer-create (list agent-desk--tree-name agent-desk--view-name))
+            (setq agent-desk--cards (list (agent-desk-test--card "one" "done" (cons 'cwd (directory-file-name one)))
+                                          (agent-desk-test--card "two" "done" (cons 'cwd two)) (agent-desk-test--card "gone" "done" '(cwd . "/nai/nai"))))
+            (pcase-dolist (`(,key . ,folder) `(("one terminal_1" . ,one) ("two terminal_1" . ,two) ("gone terminal_1" . ,home) ("claude" . ,home)
+                                               (,(concat "status:" (directory-file-name one)) . ,one) ("status" . ,home)))
+              (setq agent-desk--selected key)
+              (agent-desk--settle)
+              (should (equal (funcall here) (list folder folder))))
+            ;; 書く欄は、ほかのものを選んでも、その相手のフォルダのまま
+            (setq draft (agent-desk--draft (cadr agent-desk--cards)))
+            (should (equal (buffer-local-value 'default-directory draft) two))
+            (should (eq (buffer-local-value 'cursor-type draft) 'bar)))
+        (mapc (lambda (b) (when (and b (get-buffer b)) (kill-buffer b))) (list agent-desk--tree-name agent-desk--view-name draft))
+        (delete-directory one) (delete-directory two)))))
+
 (ert-deftest agent-desk-sent-walk ()
   (with-temp-buffer
     (agent-desk-reply-mode)

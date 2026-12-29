@@ -1389,8 +1389,24 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
                     (t (set-window-point window (funcall at point))
                        (set-window-start window (funcall at start) t))))))))))
 
+(defun agent-desk--folder (&optional card)
+  "CARD（省けば選んでいるもの）の作業フォルダ。\\[find-file] などがそこから始まるようにする。
+全体像の枝ならその場所。どれでもないか、もう無いフォルダならホーム。"
+  (let ((folder (or (alist-get 'cwd (or card (agent-desk--current)))
+                    (and (eq (agent-desk--kind) 'status) (agent-desk--part)))))
+    (if (and (stringp folder) (string-match-p "\\`[~/]" folder) (file-accessible-directory-p folder))
+        (file-name-as-directory (expand-file-name folder))
+      (expand-file-name "~/"))))
+
+(defun agent-desk--settle ()
+  "一覧と右の画面の `default-directory' を、選んでいるものの作業フォルダにする。"
+  (let ((folder (agent-desk--folder)))
+    (dolist (name (list agent-desk--tree-name agent-desk--view-name))
+      (when-let* ((buffer (get-buffer name))) (with-current-buffer buffer (setq default-directory folder))))))
+
 (defun agent-desk--paint ()
   "両方描く。"
+  (agent-desk--settle)
   (agent-desk--paint-tree)
   (agent-desk--paint-view))
 
@@ -1905,7 +1921,8 @@ PREVIOUS（\\[universal-argument]）なら、いっぱいになって退避し�
   (let ((buffer (get-buffer-create name)))
     (with-current-buffer buffer
       (agent-desk-text-mode)
-      (setq header-line-format (string-replace "%" "%%" header))
+      (setq default-directory (agent-desk--folder)
+            header-line-format (string-replace "%" "%%" header))
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert text))
@@ -2435,13 +2452,14 @@ PREVIOUS（\\[universal-argument]）なら、いっぱいになって退避し�
 (define-derived-mode agent-desk-reply-mode text-mode "Desk-Reply"
   "返事を書く。閉じても書きかけは残る。"
   (agent-desk--dress)
-  (setq-local word-wrap t truncate-lines nil))
+  (setq-local word-wrap t truncate-lines nil cursor-type 'bar))
 
 (defun agent-desk--draft (card &optional text)
   "CARD への返事を書くバッファ。TEXT があれば末尾に足す。窓には出さない。"
   (with-current-buffer (get-buffer-create (format "*desk:reply %s*" (agent-desk--key card)))
     (unless (eq major-mode 'agent-desk-reply-mode) (agent-desk-reply-mode))
     (setq agent-desk--card card
+          default-directory (agent-desk--folder card)
           header-line-format (concat (agent-desk--face " TRANSMIT " 'agent-desk-key)
                                      (agent-desk--face (concat " → " (string-replace "%" "%%" (agent-desk--name card))) 'agent-desk-bright)
                                      (agent-desk--face "   C-c C-c 送る   C-c C-a メニュー   C-c C-k 中断   C-c C-b 一覧へ（書きかけは残る）" 'agent-desk-dim)))
@@ -2553,7 +2571,7 @@ PREVIOUS（\\[universal-argument]）なら、いっぱいになって退避し�
 (define-derived-mode agent-desk-new-mode text-mode "Desk-New"
   "新しい作業を書く。上の欄は RET で変え、下に最初に頼むことを書く。"
   (agent-desk--dress)
-  (setq-local word-wrap t truncate-lines nil)
+  (setq-local word-wrap t truncate-lines nil cursor-type 'bar)
   ;; 続けて書いた字につられて進まない目印
   (setq agent-desk--form-end (copy-marker (point-min))))
 
