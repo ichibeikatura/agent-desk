@@ -493,6 +493,16 @@
   (pcase-dolist (`(,key . ,command) '(("C-c C-c" . agent-desk-reply-send) ("C-c C-a" . agent-desk-menu) ("C-c C-k" . agent-desk-interrupt) ("C-c C-t" . agent-desk-keys)
                                       ("C-c C-s" . agent-desk-command) ("C-c C-n" . agent-desk-next-agent) ("M-p" . agent-desk-sent-previous)))
     (should (eq (lookup-key agent-desk-reply-mode-map (kbd key)) command)))
+  ;; 右の窓の帯に出すキーも、そのとおりに動く
+  (agent-desk-test--with-desk
+    (setq agent-desk--selected "one terminal_1")
+    (dolist (tab '(screen history))
+      (let ((header (agent-desk--plain-header tab nil)))
+        (should (string-match-p (if (eq tab 'screen) "a:HISTORY" "g:SCREEN") header))))
+    (setq agent-desk--selected "manager")
+    (should (string-match-p "S:SCREEN" (agent-desk--plain-header 'talk nil)))
+    (should (string-match-p "a:TALK" (agent-desk--plain-header 'screen nil)))
+    (should (eq (lookup-key agent-desk-common-map "S") 'agent-desk-screen)))
   ;; 案内に書いたキーは、全部つながっている
   (dolist (section '("片づける" "見る" "ほか"))
     (dolist (row (cdr (assoc section agent-desk--help)))

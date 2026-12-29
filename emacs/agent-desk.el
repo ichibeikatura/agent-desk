@@ -1358,8 +1358,8 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
                                'mouse-face 'agent-desk-selected
                                'keymap (let ((map (make-sparse-keymap))) (define-key map [header-line mouse-1] command) map)))
                  (pcase kind
-                   ('session '((screen "s" "SCREEN" agent-desk-screen) (history "h" "HISTORY" agent-desk-history) (diff "d" "DIFF" agent-desk-diff)))
-                   ('manager '((talk "h" "TALK" agent-desk-history) (screen "s" "SCREEN" agent-desk-screen)))))))))
+                   ('session '((screen "g" "SCREEN" agent-desk-screen) (history "a" "HISTORY" agent-desk-history) (diff "d" "DIFF" agent-desk-diff)))
+                   ('manager '((talk "a" "TALK" agent-desk-history) (screen "S" "SCREEN" agent-desk-screen)))))))))
 
 (defun agent-desk--to-end (window)
   "WINDOW の末尾を下端に合わせる。"
@@ -1668,9 +1668,9 @@ NOTE-FACE はその色、STEM は枝の線、LINES は下の行、FOOT は飾り
     (when next
       (agent-desk--select next)
       (setq agent-desk--answered (float-time))) ; 続けて押した番号が、次の質問の答えにならないように
-    (message "%s%s" said (cond (next (format "　→ 次は %s（あと %d）" (agent-desk--name (agent-desk--current)) (seq-count #'agent-desk--pending-p agent-desk--cards)))
+    (message "%s%s" said (cond (next (format "  → 次は %s（あと %d）" (agent-desk--name (agent-desk--current)) (seq-count #'agent-desk--pending-p agent-desk--cards)))
                                ((and agent-desk-advance (seq-every-p (lambda (c) (or (equal key (agent-desk--key c)) (not (agent-desk--pending-p c)))) agent-desk--cards))
-                                "　手番はこれで全部です")
+                                "  手番はこれで全部です")
                                (t "")))))
 
 (defun agent-desk--leave-answered ()
@@ -1958,7 +1958,7 @@ PREVIOUS（\\[universal-argument]）なら、いっぱいになって退避し�
     ("書く欄" ("C-c C-c" "送る（Shift+Enter でも）。次の手番へ進む") ("C-c C-a" "メニュー（zellij-send の黒板と同じ文字）") ("C-c C-k" "中断（Esc）") ("C-c C-t" "直接操作") ("C-c C-s" "スラッシュコマンド")
      ("C-c C-n C-c C-p" "次・前のエージェント") ("M-p M-n" "前に送った文をたどる（M-r で選ぶ）") ("C-c C-b" "一覧へ戻る（書きかけは残る）"))
     ("見る" ("n p" "下・上のものを選ぶ（右がすぐ変わる）") ("o" "右の窓へ・左の一覧へ") ("a" "会話の履歴") ("g" "いまの画面に戻す・取り直す・サーバーを起動する") ("l" "出力ログ claude-log.md（C-u で1つ前）") ("= d" "変更") ("w" "折り返しの入り切り")
-     ("A" "まとめ役と話す") ("v" "全体像") ("u" "Claude の使用量と設定") ("TAB" "左：節を畳む・開く／右：次の札へ"))
+     ("A" "まとめ役と話す（S でその画面、a で会話に戻る）") ("v" "全体像") ("u" "Claude の使用量と設定") ("TAB" "左：節を畳む・開く／右：次の札へ"))
     ("ほか" ("z" "zellij-send の黒板で開く") ("s" "作業を記録（文を直してから送る）") ("h" "前に送った文から選んで書く") ("C" "新しい作業") ("+" "同じ場所にもう1つ") ("m E" "モデル・考える深さを変える") ("T" "状況を整理させる（AI、1〜2分）")
      ("t" "次のテーマ（C-u t で名前から選ぶ）") ("b" "通知の入り切り") ("B" "ブラウザで開く") ("q" "閉じる"))
     ("変更の中" ("m" "行かファイルにメモ") ("M" "メモを全部消す") ("C-c C-c" "メモを返事にまとめる") ("TAB" "ファイルを畳む・開く") ("RET" "ファイルを開く") ("q" "戻る")))
@@ -2911,7 +2911,7 @@ PREVIOUS（\\[universal-argument]）なら、いっぱいになって退避し�
                      ("k" . agent-desk-keys) ("/" . agent-desk-command) ("s" . agent-desk-record) ("+" . agent-desk-new-here)
                      ("h" . agent-desk-sent-pick) ("=" . agent-desk-diff) ("w" . agent-desk-toggle-wrap)
                      ;; agent-desk だけのもの
-                     ("r" . agent-desk-reply) ("d" . agent-desk-diff) ("A" . agent-desk-talk) ("v" . agent-desk-overview) ("u" . agent-desk-claude)
+                     ("r" . agent-desk-reply) ("d" . agent-desk-diff) ("S" . agent-desk-screen) ("A" . agent-desk-talk) ("v" . agent-desk-overview) ("u" . agent-desk-claude)
                      ("C" . agent-desk-new) ("m" . agent-desk-set-model) ("E" . agent-desk-set-effort) ("T" . agent-desk-tidy)
                      ("t" . agent-desk-switch-theme) ("b" . agent-desk-toggle-notify) ("z" . agent-desk-zellij-send) ("B" . agent-desk-browse)
                      ("q" . agent-desk-quit) ("?" . agent-desk-help)))
